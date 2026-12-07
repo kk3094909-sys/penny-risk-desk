@@ -1,0 +1,1 @@
+window.PENNY_API = "";

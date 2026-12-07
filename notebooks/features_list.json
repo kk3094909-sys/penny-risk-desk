@@ -1,0 +1,36 @@
+{
+  "features": [
+    "log_ret_1d",
+    "ret_1d_lag1",
+    "ret_5d",
+    "ret_21d",
+    "ret_63d",
+    "close_to_ma20",
+    "close_to_ma50",
+    "close_to_ma200",
+    "ma20_vs_ma50",
+    "rsi_14",
+    "vol_5d",
+    "vol_21d",
+    "vol_ratio",
+    "drawdown",
+    "dist_from_high_252",
+    "range_pct",
+    "body_pct",
+    "gap_pct",
+    "dayofweek",
+    "month",
+    "is_stock",
+    "is_currency",
+    "is_commodity",
+    "is_cryptocurrency",
+    "ret_1d_winsor",
+    "extreme_return"
+  ],
+  "targets": [
+    "target_up_next",
+    "target_up_21d",
+    "target_high_risk"
+  ],
+  "train_until": "2023-12-31"
+}

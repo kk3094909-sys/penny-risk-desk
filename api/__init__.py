@@ -1,0 +1,1 @@
+"""Penny model service."""

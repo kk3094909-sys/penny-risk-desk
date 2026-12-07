@@ -1,0 +1,21 @@
+# Render blueprint: two Docker web services.
+# After the API URL exists, set PENNY_API on penny-dashboard to that URL
+# (for example https://penny-api.onrender.com) and redeploy the dashboard.
+services:
+  - type: web
+    name: penny-api
+    runtime: docker
+    dockerfilePath: ./api/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    plan: starter
+
+  - type: web
+    name: penny-dashboard
+    runtime: docker
+    dockerfilePath: ./web/Dockerfile
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: PENNY_API
+        sync: false

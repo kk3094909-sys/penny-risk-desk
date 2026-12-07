@@ -1,0 +1,32 @@
+name: penny
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: penny-api
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: penny-dashboard
+    ports:
+      - "8080:80"
+    environment:
+      PENNY_API: ""
+      PENNY_UPSTREAM: "http://api:8000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
