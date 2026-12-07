@@ -635,7 +635,7 @@ kbd {
 }
 
 .chart-box { position: relative; }
-.chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart-svg { width: 100%; height: auto; display: block; overflow: hidden; }
 .chart-axis { fill: var(--ink-3); font-family: var(--font-mono); font-size: 10.5px; }
 .chart-grid { stroke: var(--grid-line); stroke-width: 1; stroke-dasharray: 3 3; }
 
@@ -651,7 +651,8 @@ kbd {
   padding: 8px 10px;
   box-shadow: var(--shadow-md);
   font-size: 11.5px;
-  min-width: 165px;
+  min-width: 145px;
+  max-width: calc(100% - 16px);
   z-index: 25;
   display: none;
 }
@@ -1254,6 +1255,44 @@ tr.row-flipped { background: var(--red-tint); }
 .div-zero { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border-strong); }
 .div-fill { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; }
 
+#model-bar-chart { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.box-list { display: flex; flex-direction: column; gap: 10px; }
+.box-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--muted);
+}
+.box-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.box-track {
+  position: relative;
+  height: 22px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.box-zero { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--border-strong); }
+.box-whisker { position: absolute; top: 10px; height: 2px; }
+.box-cap { position: absolute; top: 5px; width: 2px; height: 12px; }
+.box-iqr { position: absolute; top: 3px; height: 16px; border-radius: 3px; border: 1.5px solid; }
+.box-med { position: absolute; top: 2px; width: 2px; height: 18px; background: var(--ink); }
+.box-scale {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 4px 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
 /* Footer */
 .site-footer {
   padding: 16px 22px;
@@ -1328,6 +1367,7 @@ tr.row-flipped { background: var(--red-tint); }
 
 @media (max-width: 640px) {
   .chart-box svg, .chart-rel svg { max-width: 100%; height: auto; }
+  #model-bar-chart svg { min-width: 560px; }
   .topbar { padding: 10px 12px; }
   .nav-tab { padding: 5px 6px; font-size: 11.5px; gap: 4px; flex: 1 0 auto; justify-content: center; }
   .nav-tab svg { width: 12px; height: 12px; }
@@ -1339,18 +1379,23 @@ tr.row-flipped { background: var(--red-tint); }
   .clean-card { padding: 10px 11px; }
   .clean-card strong { font-size: 15px; }
   .hero-block, .pad-block, .sim-block, .feat-block { padding: 13px 14px; }
+  .block-head { align-items: flex-start; gap: 8px; }
   .hero-top { flex-direction: column; gap: 10px; }
   .hero-quote { text-align: left; }
   .hero-name-row h2 { font-size: 19px; }
+  .hero-stats { gap: 8px 12px; font-size: 11.5px; }
   .chart-toolbar, .pane-head { padding: 10px 12px; }
+  .hover-readout { font-size: 10.5px; width: 100%; overflow-wrap: anywhere; }
+  .chip-picker { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
+  .chip-picker::-webkit-scrollbar { display: none; }
+  .asset-chip { flex-shrink: 0; }
   .seg-bar { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .seg-bar::-webkit-scrollbar { display: none; }
+  .table-scroll, .hm-box { -webkit-overflow-scrolling: touch; }
+  .tbl th, .tbl td { padding: 8px 10px; font-size: 11.5px; }
   .imp-item { grid-template-columns: 112px minmax(0, 1fr) 44px; gap: 6px; font-size: 11px; }
   .attr-row { grid-template-columns: 104px minmax(0, 1fr) 52px; gap: 6px; font-size: 11px; }
-  @media (max-width: 400px) {
-  .nav-tab svg { display: none; }
-  .nav-tab { font-size: 11.5px; padding: 5px 5px; }
-}
+  .div-row { grid-template-columns: 98px minmax(0, 1fr) 50px; gap: 6px; font-size: 11px; }
   .hm-box svg { min-width: 340px; }
   .screener-tools { width: 100%; }
   .screener-tools .search-input { width: 100%; }
@@ -1358,4 +1403,9 @@ tr.row-flipped { background: var(--red-tint); }
   .shock-input input { width: 52px; }
   .site-footer { padding: 14px 12px; justify-content: center; text-align: center; }
   .footer-left, .footer-right { justify-content: center; }
+}
+
+@media (max-width: 400px) {
+  .nav-tab svg { display: none; }
+  .nav-tab { font-size: 11.5px; padding: 5px 5px; }
 }

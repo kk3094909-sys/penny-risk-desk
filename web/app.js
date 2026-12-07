@@ -549,7 +549,7 @@ function renderSyncChart(containerId, opts) {
   const host = $(containerId);
   const w = 620;
   const h = 224;
-  const padL = 48;
+  const padL = 58;
   const padR = 14;
   const padT = 12;
   const padB = 26;
@@ -1271,9 +1271,9 @@ function legendHtml() {
 
 function drawMultiCurve(containerId, hoverId, key, opts) {
   const host = $(containerId);
-  const w = 560;
-  const h = 225;
-  const padL = 42;
+  const w = 460;
+  const h = 215;
+  const padL = 44;
   const padR = 14;
   const padT = 12;
   const padB = 26;
@@ -1895,7 +1895,7 @@ function drawEdaScatter(rows) {
   const host = $("eda-scatter");
   const pop = $("eda-scatter-pop");
   if (!host || !rows.length) return;
-  const w = 540, h = 292, padL = 48, padR = 36, padT = 20, padB = 34;
+  const w = 440, h = 250, padL = 48, padR = 24, padT = 18, padB = 30;
   const plotW = w - padL - padR, plotH = h - padT - padB;
   const maxVol = Math.max(0.25, ...rows.map((r) => r.vol_1y || 0)) * 1.08;
   const rets = rows.map((r) => r.ret_12m || 0);
@@ -2025,7 +2025,10 @@ function drawEdaNormPerf(eda) {
   if (!np || !chipHost || !chartHost) return;
 
   const metaBySym = Object.fromEntries((eda.scoreboard || []).map((r) => [r.symbol, r]));
-  const availableSyms = (eda.scoreboard || []).map((r) => r.symbol).filter((s) => np.prices[s]);
+  const availableSyms = (eda.scoreboard || [])
+    .map((r) => r.symbol)
+    .filter((s) => np.prices[s])
+    .sort((a, b) => (state.edaPerfSyms.includes(a) === state.edaPerfSyms.includes(b) ? 0 : state.edaPerfSyms.includes(a) ? -1 : 1));
   chipHost.innerHTML = availableSyms.map((s) => {
     const active = state.edaPerfSyms.includes(s);
     const idx = state.edaPerfSyms.indexOf(s);
@@ -2061,7 +2064,7 @@ function drawEdaNormPerf(eda) {
   const minY = allY.length ? Math.min(...allY) : 1;
   const maxY = allY.length ? Math.max(...allY) : 2;
   const spanY = maxY - minY || 1;
-  const w = 540, h = 230, padL = 44, padR = 14, padT = 14, padB = 26;
+  const w = 440, h = 215, padL = 46, padR = 14, padT = 14, padB = 26;
   const plotW = w - padL - padR, plotH = h - padT - padB;
   const n = dates.length;
   const xAt = (i) => padL + (i / Math.max(n - 1, 1)) * plotW;
@@ -2122,33 +2125,30 @@ function drawEdaDistributions(eda) {
   if (!host) return;
   if (state.edaDistTab === "boxplot") {
     const cls = eda.class_distributions || [];
-    const w = 540, h = 295, padL = 110, padR = 24, padT = 16, padB = 34;
-    const plotW = w - padL - padR, plotH = h - padT - padB;
     const minX = -0.06, maxX = 0.06, span = maxX - minX;
-    const xAt = (v) => padL + (Math.max(minX, Math.min(maxX, v)) - minX) / span * plotW;
-    const rowH = plotH / Math.max(cls.length, 1);
-    const zeroX = xAt(0);
-    const items = cls.map((c, i) => {
-      const cy = padT + (i + 0.5) * rowH;
-      const col = typeColor(c.type);
-      const x05 = xAt(c.p05), x25 = xAt(c.p25), x50 = xAt(c.median), x75 = xAt(c.p75), x95 = xAt(c.p95);
-      return `<g>
-        <text class="chart-axis" x="${padL - 8}" y="${(cy - 2).toFixed(1)}" text-anchor="end" style="font-weight:600;fill:var(--ink)">${esc(c.type)}</text>
-        <text class="chart-axis" x="${padL - 8}" y="${(cy + 11).toFixed(1)}" text-anchor="end">AnnVol ${pct(c.ann_vol)} · Pos ${pct(c.pos_risk_rate)}</text>
-        <line x1="${x05.toFixed(1)}" x2="${x95.toFixed(1)}" y1="${cy.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${col}" stroke-width="1.5" />
-        <line x1="${x05.toFixed(1)}" x2="${x05.toFixed(1)}" y1="${(cy - 8).toFixed(1)}" y2="${(cy + 8).toFixed(1)}" stroke="${col}" stroke-width="1.5" />
-        <line x1="${x95.toFixed(1)}" x2="${x95.toFixed(1)}" y1="${(cy - 8).toFixed(1)}" y2="${(cy + 8).toFixed(1)}" stroke="${col}" stroke-width="1.5" />
-        <rect x="${x25.toFixed(1)}" y="${(cy - 13).toFixed(1)}" width="${Math.max(2, x75 - x25).toFixed(1)}" height="26" rx="4" fill="${col}" fill-opacity="0.28" stroke="${col}" stroke-width="1.6" />
-        <line x1="${x50.toFixed(1)}" x2="${x50.toFixed(1)}" y1="${(cy - 13).toFixed(1)}" y2="${(cy + 13).toFixed(1)}" stroke="var(--ink)" stroke-width="2" />
-      </g>`;
-    }).join("");
-    host.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
-      <line x1="${zeroX.toFixed(1)}" x2="${zeroX.toFixed(1)}" y1="${padT}" y2="${h - padB}" stroke="var(--border-strong)" stroke-dasharray="3 3" />
-      ${items}
-      <text class="chart-axis" x="${xAt(-0.05).toFixed(1)}" y="${h - 8}" text-anchor="middle">-5%</text>
-      <text class="chart-axis" x="${zeroX.toFixed(1)}" y="${h - 8}" text-anchor="middle">0% Daily Return (p5 · IQR · Median · p95)</text>
-      <text class="chart-axis" x="${xAt(0.05).toFixed(1)}" y="${h - 8}" text-anchor="middle">+5%</text>
-    </svg>`;
+    const pctPos = (v) => `${(Math.max(0, Math.min(1, (v - minX) / span)) * 100).toFixed(2)}%`;
+    const pctWidth = (a, b) => `${Math.max(1.5, ((Math.min(maxX, b) - Math.max(minX, a)) / span) * 100).toFixed(2)}%`;
+    host.innerHTML = `<div class="box-list">
+      ${cls.map((c) => {
+        const col = typeColor(c.type);
+        const bg = col.startsWith("var") ? "var(--cobalt-tint)" : `${col}2e`;
+        return `<div class="box-item" title="p5 ${pct(c.p05)} · p25 ${pct(c.p25)} · Med ${pct(c.median)} · p75 ${pct(c.p75)} · p95 ${pct(c.p95)}">
+          <div class="box-head">
+            <strong>${esc(c.type)}</strong>
+            <span class="mono muted-sm">AnnVol ${pct(c.ann_vol)} · Pos ${pct(c.pos_risk_rate)} · p5 ${pct(c.p05)}..p95 ${pct(c.p95)}</span>
+          </div>
+          <div class="box-track">
+            <div class="box-zero"></div>
+            <div class="box-whisker" style="left:${pctPos(c.p05)};width:${pctWidth(c.p05, c.p95)};background:${col}"></div>
+            <div class="box-cap" style="left:${pctPos(c.p05)};background:${col}"></div>
+            <div class="box-cap" style="left:${pctPos(c.p95)};background:${col}"></div>
+            <div class="box-iqr" style="left:${pctPos(c.p25)};width:${pctWidth(c.p25, c.p75)};border-color:${col};background:${bg}"></div>
+            <div class="box-med" style="left:${pctPos(c.median)}"></div>
+          </div>
+        </div>`;
+      }).join("")}
+      <div class="box-scale"><span>-6%</span><span>0% Daily Log Return (p5 · IQR · Median · p95)</span><span>+6%</span></div>
+    </div>`;
   } else if (state.edaDistTab === "volume") {
     const sb = (eda.scoreboard || []).slice().sort((a, b) => (a.volume_pct ?? 0) - (b.volume_pct ?? 0));
     host.innerHTML = `<div class="div-bar-list">${sb.map((r) => {
