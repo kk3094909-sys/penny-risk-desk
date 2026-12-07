@@ -1101,6 +1101,11 @@ function switchView(view) {
 }
 
 function bind() {
+  document.querySelector(".lg")?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    switchView("desk");
+  });
+
   $("theme-toggle").addEventListener("click", () => {
     setTheme(currentTheme() === "dark" ? "light" : "dark");
   });
