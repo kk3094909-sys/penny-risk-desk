@@ -23,11 +23,23 @@ server {
     server_name _;
     root /usr/share/nginx/html;
     gzip on;
-    gzip_types application/json text/css application/javascript;
+    gzip_vary on;
+    gzip_min_length 256;
+    gzip_comp_level 6;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
 
 ${PROXY_BLOCK}
 
+    location = /config.js {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+    }
+
+    location ~* \.(css|js|json)$ {
+        add_header Cache-Control "public, max-age=300, stale-while-revalidate=3600";
+    }
+
     location / {
+        add_header Cache-Control "public, max-age=60, stale-while-revalidate=300";
         try_files \$uri \$uri/ /index.html;
     }
 }

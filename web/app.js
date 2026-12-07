@@ -80,6 +80,8 @@ const state = {
   scenario: null,
   timer: 0,
   syncHooks: [],
+  modelsRendered: false,
+  screenerRendered: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -99,7 +101,7 @@ function setTheme(theme) {
   $("theme-label").textContent = theme === "dark" ? "Light" : "Dark";
   if (state.data) {
     renderCharts();
-    renderModelLab();
+    if (state.modelsRendered) renderModelLab();
   }
 }
 
@@ -158,7 +160,9 @@ async function loadDashboardData() {
     const response = await fetch(api("/api/dashboard"));
     if (response.ok) {
       state.liveApi = true;
-      return await response.json();
+      const json = await response.json();
+      try { sessionStorage.setItem("penny_dash_cache", JSON.stringify(json)); } catch (_) {}
+      return json;
     }
   } catch (_) {}
   const fallback = await fetch("dashboard.json");
@@ -167,26 +171,47 @@ async function loadDashboardData() {
   return await fallback.json();
 }
 
+function hydrateData(data) {
+  state.data = data;
+  if (!state.symbol) state.symbol = state.data.assets[0].symbol;
+  state.labModel = bestModel().name;
+  $("status").hidden = true;
+  $("app").hidden = false;
+  updateTopBadges();
+  populateCompareDropdown();
+  renderKpis();
+  renderTypes();
+  renderList();
+  renderDesk();
+  if (state.view === "models") renderModelLab();
+  if (state.view === "screener") renderScreener();
+}
+
 async function boot() {
   setTheme(currentTheme());
+  const apiLink = $("footer-api-link");
+  if (apiLink) apiLink.href = api("/api/health");
+
+  let bound = false;
   try {
-    state.data = await loadDashboardData();
-    state.symbol = state.data.assets[0].symbol;
-    state.labModel = bestModel().name;
-    $("status").hidden = true;
-    $("app").hidden = false;
-    updateTopBadges();
-    populateCompareDropdown();
-    renderKpis();
-    renderTypes();
-    renderList();
-    renderDesk();
-    renderModelLab();
-    renderScreener();
-    bind();
+    const cached = sessionStorage.getItem("penny_dash_cache");
+    if (cached) {
+      state.liveApi = true;
+      hydrateData(JSON.parse(cached));
+      bind();
+      bound = true;
+    }
+  } catch (_) {}
+
+  try {
+    const fresh = await loadDashboardData();
+    hydrateData(fresh);
+    if (!bound) bind();
   } catch (error) {
-    $("status").className = "status-banner error";
-    $("status").textContent = `Could not load dashboard data. (${error.message})`;
+    if (!bound) {
+      $("status").className = "status-banner error";
+      $("status").textContent = `Could not load dashboard data. (${error.message})`;
+    }
   }
 }
 
@@ -196,7 +221,7 @@ function updateTopBadges() {
   const badge = $("api-badge");
   if (state.liveApi) {
     badge.className = "tb-status live";
-    badge.textContent = "LIVE API";
+    badge.textContent = "DOCKER API · LIVE";
   } else {
     badge.className = "tb-status snapshot";
     badge.textContent = "STATIC SNAPSHOT";
@@ -1092,6 +1117,14 @@ function renderScreener() {
 
 function switchView(view) {
   state.view = view;
+  if (view === "models" && !state.modelsRendered && state.data) {
+    state.modelsRendered = true;
+    renderModelLab();
+  }
+  if (view === "screener" && !state.screenerRendered && state.data) {
+    state.screenerRendered = true;
+    renderScreener();
+  }
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === view);
   });

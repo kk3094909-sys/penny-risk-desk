@@ -8,14 +8,16 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(os.environ.get("PENNY_ARTIFACTS", ROOT / "artifacts"))
 
 app = FastAPI(title="Penny Risk Desk", version="1.0.0")
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -24,17 +26,19 @@ app.add_middleware(
 )
 
 _bundle: dict | None = None
+_bundle_bytes: bytes | None = None
 _models: dict | None = None
 
 
 def load() -> tuple[dict, dict]:
-    global _bundle, _models
+    global _bundle, _bundle_bytes, _models
     if _bundle is None or _models is None:
         dashboard_path = OUT / "dashboard.json"
         model_path = OUT / "models.joblib"
         if not dashboard_path.exists() or not model_path.exists():
             raise RuntimeError("Model artifacts are missing. Run api/train.py first.")
-        _bundle = json.loads(dashboard_path.read_text(encoding="utf-8"))
+        _bundle_bytes = dashboard_path.read_bytes()
+        _bundle = json.loads(_bundle_bytes.decode("utf-8"))
         _models = joblib.load(model_path)
     return _bundle, _models
 
@@ -45,8 +49,9 @@ class PredictRequest(BaseModel):
 
 
 @app.get("/api/health")
-def health() -> dict:
+def health(response: Response) -> dict:
     bundle, pack = load()
+    response.headers["Cache-Control"] = "no-store"
     return {
         "status": "ok",
         "models": list(pack["models"]),
@@ -56,13 +61,18 @@ def health() -> dict:
 
 
 @app.get("/api/dashboard")
-def dashboard() -> dict:
-    bundle, _pack = load()
-    return bundle
+def dashboard() -> Response:
+    load()
+    return Response(
+        content=_bundle_bytes,
+        media_type="application/json",
+        headers={"Cache-Control": "public, max-age=3600, stale-while-revalidate=86400"},
+    )
 
 
 @app.post("/api/predict")
-def predict(body: PredictRequest) -> dict:
+def predict(body: PredictRequest, response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
     bundle, pack = load()
     asset = next((item for item in bundle["assets"] if item["symbol"] == body.symbol), None)
     if asset is None:
