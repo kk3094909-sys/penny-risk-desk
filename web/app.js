@@ -182,15 +182,15 @@ function consensusCount(asset) {
 
 async function loadDashboardData() {
   try {
-    const response = await fetch(api("/api/dashboard"));
+    const response = await fetch(api("/api/dashboard?v=5"));
     if (response.ok) {
       state.liveApi = true;
       const json = await response.json();
-      try { sessionStorage.setItem("penny_dash_cache", JSON.stringify(json)); } catch (_) {}
+      try { sessionStorage.setItem("penny_dash_cache_v5", JSON.stringify(json)); } catch (_) {}
       return json;
     }
   } catch (_) {}
-  const fallback = await fetch("dashboard.json");
+  const fallback = await fetch("dashboard.json?v=5");
   if (!fallback.ok) throw new Error(`Bundle unavailable (${fallback.status})`);
   state.liveApi = false;
   return await fallback.json();
@@ -220,7 +220,7 @@ async function boot() {
 
   let bound = false;
   try {
-    const cached = sessionStorage.getItem("penny_dash_cache");
+    const cached = sessionStorage.getItem("penny_dash_cache_v5");
     if (cached) {
       state.liveApi = true;
       hydrateData(JSON.parse(cached));

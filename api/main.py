@@ -98,7 +98,7 @@ def dashboard() -> Response:
     return Response(
         content=_bundle_bytes,
         media_type="application/json",
-        headers={"Cache-Control": "public, max-age=3600, stale-while-revalidate=86400"},
+        headers={"Cache-Control": "public, max-age=120, stale-while-revalidate=3600"},
     )
 
 
