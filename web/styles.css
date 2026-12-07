@@ -462,6 +462,8 @@ kbd {
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-sm);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hero-block { padding: 18px 20px; }
@@ -855,6 +857,10 @@ input[type="range"].shadcn-range::-moz-range-thumb {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+}
+.page-shell > *, .desk-shell > *, .grid-2 > *, .grid-3 > *, .thr-grid > *, .hm-layout > * {
+  min-width: 0;
 }
 .pipe-grid {
   display: grid;
@@ -1153,13 +1159,19 @@ input[type="range"].shadcn-range::-moz-range-thumb {
   outline: none;
   text-align: right;
 }
+.shock-bar .tag {
+  white-space: normal;
+  line-height: 1.35;
+  border-radius: var(--radius-md);
+  padding: 4px 8px;
+}
 .delta-pill { font-family: var(--font-mono); font-size: 10.5px; margin-left: 4px; }
 .delta-pill.up { color: var(--red); }
 .delta-pill.down { color: var(--green); }
 tr.row-flipped { background: var(--red-tint); }
 
 /* EDA & Correlations View */
-.chart-rel { position: relative; width: 100%; }
+.chart-rel { position: relative; width: 100%; min-width: 0; max-width: 100%; }
 .chip-picker {
   display: flex;
   flex-wrap: wrap;
