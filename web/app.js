@@ -1918,6 +1918,27 @@ function drawEdaScatter(rows) {
     : "";
 
   const riskColor = (c) => c >= 3 ? "var(--red)" : c === 2 ? "var(--amber)" : c === 1 ? "var(--cobalt)" : "var(--green)";
+  const placedLabels = [];
+  const labelFits = (lx, ly, lw) => {
+    for (const [bx, by, bw] of placedLabels) {
+      if (Math.abs(ly - by) < 11 && lx < bx + bw + 3 && lx + lw + 3 > bx) return false;
+    }
+    return true;
+  };
+  const prioritized = rows.slice().sort((a, b) => (Math.abs(b.ret_12m || 0) + (b.vol_1y || 0)) - (Math.abs(a.ret_12m || 0) + (a.vol_1y || 0)));
+  const labeledSyms = new Set();
+  for (const r of prioritized) {
+    const x = xAt(r.vol_1y || 0);
+    const y = yAt(r.ret_12m || 0);
+    const shortSym = r.symbol.replace("=X", "").replace("-USD", "").replace("=F", "");
+    const lw = shortSym.length * 5.2 + 4;
+    const flipLeft = x > w - 88;
+    const lx = flipLeft ? x - 8 - lw : x + 7;
+    if (labelFits(lx, y, lw)) {
+      placedLabels.push([lx, y, lw]);
+      labeledSyms.add(r.symbol);
+    }
+  }
   const dots = rows.map((r) => {
     const x = xAt(r.vol_1y || 0);
     const y = yAt(r.ret_12m || 0);
@@ -1926,9 +1947,12 @@ function drawEdaScatter(rows) {
     const flipLeft = x > w - 88;
     const tx = flipLeft ? x - 8 : x + 7;
     const anchor = flipLeft ? "end" : "start";
+    const lbl = labeledSyms.has(r.symbol)
+      ? `<text x="${tx.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="${anchor}" class="chart-axis" style="font-size:8.5px">${esc(shortSym)}</text>`
+      : "";
     return `<g class="sc-dot" data-scsym="${esc(r.symbol)}" style="cursor:pointer">
       <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.5" fill="${fill}" fill-opacity="0.86" stroke="var(--card)" stroke-width="1.4" />
-      <text x="${tx.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="${anchor}" class="chart-axis" style="font-size:8.5px">${esc(shortSym)}</text>
+      ${lbl}
     </g>`;
   }).join("");
 

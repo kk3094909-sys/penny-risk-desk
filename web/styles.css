@@ -1322,17 +1322,22 @@ tr.row-flipped { background: var(--red-tint); }
   .kpi-cell { grid-column: auto !important; padding: 12px 14px; }
   .kpi-cell:last-child { grid-column: 1 / -1 !important; }
   .page-shell { padding: 12px 14px 20px; }
-  .sim-controls, .sim-extra, .feat-matrix, .sim-results, .pipe-grid, .thr-stat-strip, .clean-strip { grid-template-columns: 1fr; }
+  .clean-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sim-controls, .sim-extra, .feat-matrix, .sim-results, .pipe-grid, .thr-stat-strip { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 640px) {
   .chart-box svg, .chart-rel svg { max-width: 100%; height: auto; }
   .topbar { padding: 10px 12px; }
-  .nav-tab { padding: 6px 10px; font-size: 12.5px; flex: 1 0 auto; justify-content: center; }
+  .nav-tab { padding: 5px 6px; font-size: 11.5px; gap: 4px; flex: 1 0 auto; justify-content: center; }
+  .nav-tab svg { width: 12px; height: 12px; }
   .nav-tab kbd, .search-kbd { display: none; }
   .tb-status { font-size: 10px; padding: 4px 9px; }
   .theme-btn { height: 32px; padding: 0 10px; font-size: 12px; }
   .kpi-v { font-size: 19px; }
+  .clean-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .clean-card { padding: 10px 11px; }
+  .clean-card strong { font-size: 15px; }
   .hero-block, .pad-block, .sim-block, .feat-block { padding: 13px 14px; }
   .hero-top { flex-direction: column; gap: 10px; }
   .hero-quote { text-align: left; }
@@ -1342,7 +1347,10 @@ tr.row-flipped { background: var(--red-tint); }
   .seg-bar::-webkit-scrollbar { display: none; }
   .imp-item { grid-template-columns: 112px minmax(0, 1fr) 44px; gap: 6px; font-size: 11px; }
   .attr-row { grid-template-columns: 104px minmax(0, 1fr) 52px; gap: 6px; font-size: 11px; }
-  .div-row { grid-template-columns: 98px minmax(0, 1fr) 50px; gap: 6px; font-size: 11px; }
+  @media (max-width: 400px) {
+  .nav-tab svg { display: none; }
+  .nav-tab { font-size: 11.5px; padding: 5px 5px; }
+}
   .hm-box svg { min-width: 340px; }
   .screener-tools { width: 100%; }
   .screener-tools .search-input { width: 100%; }
