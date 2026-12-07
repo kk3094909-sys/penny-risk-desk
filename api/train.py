@@ -225,6 +225,40 @@ def sample_curve(x: np.ndarray, y: np.ndarray, points: int = 44) -> list[list[fl
     return [[round(float(x[i]), 4), round(float(y[i]), 4)] for i in idx]
 
 
+def rnum(value, digits: int = 4) -> float | None:
+    if value is None or isinstance(value, str):
+        return None
+    try:
+        if pd.isna(value) or np.isinf(value):
+            return None
+    except TypeError:
+        pass
+    return round(float(value), digits)
+
+
+def threshold_curve(y_true, proba: np.ndarray, default_thr: float) -> list[dict]:
+    stops = sorted({round(v, 2) for v in np.arange(0.10, 0.91, 0.05)} | {round(float(default_thr), 4)})
+    rows = []
+    y_arr = np.asarray(y_true, dtype=int)
+    for thr in stops:
+        pred = (proba >= thr).astype(int)
+        tn, fp, fn, tp = confusion_matrix(y_arr, pred, labels=[0, 1]).ravel()
+        rows.append(
+            {
+                "t": round(float(thr), 4),
+                "acc": round(float(accuracy_score(y_arr, pred)), 4),
+                "f1": round(float(f1_score(y_arr, pred, zero_division=0)), 4),
+                "prec": round(float(precision_score(y_arr, pred, zero_division=0)), 4),
+                "rec": round(float(recall_score(y_arr, pred, zero_division=0)), 4),
+                "tn": int(tn),
+                "fp": int(fp),
+                "fn": int(fn),
+                "tp": int(tp),
+            }
+        )
+    return rows
+
+
 def curve_points(y_true: pd.Series, proba: np.ndarray) -> dict:
     fpr, tpr, _ = roc_curve(y_true, proba)
     prec, rec, _ = precision_recall_curve(y_true, proba)
@@ -239,18 +273,247 @@ def importance_rows(pipe: Pipeline) -> list[dict]:
     estimator = pipe.named_steps["model"]
     if hasattr(estimator, "feature_importances_"):
         values = estimator.feature_importances_
+        signs = None
     elif hasattr(estimator, "coef_"):
-        values = np.abs(estimator.coef_[0])
+        raw = estimator.coef_[0]
+        values = np.abs(raw)
+        signs = raw
     else:
         return []
-    series = pd.Series(values, index=[name.split("__", 1)[-1] for name in names])
-    series = series.groupby(level=0).sum().sort_values(ascending=False)
+    clean_names = [name.split("__", 1)[-1] for name in names]
+    series = pd.Series(values, index=clean_names).groupby(level=0).sum().sort_values(ascending=False)
+    sign_map = (
+        pd.Series(signs, index=clean_names).groupby(level=0).mean().to_dict()
+        if signs is not None
+        else {}
+    )
     total = float(series.sum()) or 1.0
     top = series.head(15)
-    return [
-        {"feature": feature, "value": round(float(value), 4), "share": round(float(value) / total, 4)}
-        for feature, value in top.items()
+    rows = []
+    for feature, value in top.items():
+        row = {"feature": feature, "value": round(float(value), 4), "share": round(float(value) / total, 4)}
+        if feature in sign_map:
+            row["coef"] = round(float(sign_map[feature]), 4)
+        rows.append(row)
+    return rows
+
+
+def feature_bounds(x_train: pd.DataFrame, numeric_features: list[str]) -> dict:
+    bounds = {}
+    for col in numeric_features:
+        s = x_train[col].dropna()
+        if len(s) == 0:
+            continue
+        std = float(s.std())
+        bounds[col] = {
+            "min": rnum(s.quantile(0.01), 4),
+            "p05": rnum(s.quantile(0.05), 4),
+            "median": rnum(s.median(), 4),
+            "p95": rnum(s.quantile(0.95), 4),
+            "max": rnum(s.quantile(0.99), 4),
+            "std": rnum(std if std > 1e-8 else 0.01, 4),
+        }
+    return bounds
+
+
+def compute_eda(
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+    meta: dict,
+    assets_by_sym: dict,
+) -> dict:
+    full = pd.concat([train, test], ignore_index=True).sort_values(["symbol", "date"]).reset_index(drop=True)
+    as_of = test["date"].max().date().isoformat()
+    train_counts = train.groupby("symbol").size().to_dict()
+    test_counts = test.groupby("symbol").size().to_dict()
+
+    # 1. Per-asset scoreboard matching eda/03_analysis_and_figures.py formulas
+    sb_rows = []
+    for sym, grp in full.groupby("symbol", sort=False):
+        grp = grp.sort_values("date")
+        last_dt = grp["date"].max()
+        last_close = float(grp.iloc[-1]["close"])
+
+        def ret_over(days: int) -> float | None:
+            sub = grp[grp["date"] >= last_dt - pd.Timedelta(days=days)]
+            if len(sub) < 2 or float(sub.iloc[0]["close"]) <= 0:
+                return None
+            return float(sub.iloc[-1]["close"] / sub.iloc[0]["close"] - 1.0)
+
+        y1 = grp[grp["date"] >= last_dt - pd.Timedelta(days=365)]
+        lr = y1["log_ret_1d"].dropna() if "log_ret_1d" in y1 else pd.Series(dtype=float)
+        vol_1y = float(lr.std() * np.sqrt(252)) if len(lr) > 2 else None
+        sharpe_1y = float(lr.mean() / lr.std() * np.sqrt(252)) if len(lr) > 2 and lr.std() > 0 else 0.0
+        maxdd_1y = float((y1["close"] / y1["close"].cummax() - 1.0).min()) if len(y1) > 0 else None
+        rsi = float(grp.iloc[-1]["rsi_14"]) if pd.notna(grp.iloc[-1]["rsi_14"]) else None
+        vs_ma200 = float(grp.iloc[-1]["close_to_ma200"]) if pd.notna(grp.iloc[-1]["close_to_ma200"]) else None
+
+        info = meta.get(sym, {})
+        asset_obj = assets_by_sym.get(sym, {})
+        scores = asset_obj.get("latest", {}).get("scores", {})
+        best_prob = max((v.get("probability", 0.0) for v in scores.values()), default=0.0)
+        consensus = sum(1 for v in scores.values() if v.get("flag"))
+        sb_rows.append(
+            {
+                "symbol": sym,
+                "name": info.get("name", str(grp.iloc[-1]["asset_name"])),
+                "type": info.get("type", str(grp.iloc[-1]["asset_type"])),
+                "ret_1m": rnum(ret_over(30), 4),
+                "ret_3m": rnum(ret_over(91), 4),
+                "ret_12m": rnum(ret_over(365), 4),
+                "vol_1y": rnum(vol_1y, 4),
+                "sharpe_1y": rnum(sharpe_1y, 3),
+                "maxdd_1y": rnum(maxdd_1y, 4),
+                "rsi": rnum(rsi, 2),
+                "vs_ma200": rnum(vs_ma200, 4),
+                "coverage_start": grp["date"].min().date().isoformat(),
+                "coverage_end": grp["date"].max().date().isoformat(),
+                "train_rows": int(train_counts.get(sym, 0)),
+                "test_rows": int(test_counts.get(sym, 0)),
+                "total_rows": int(len(grp)),
+                "volume_pct": info.get("volume_pct"),
+                "best_prob": rnum(best_prob, 4),
+                "consensus": consensus,
+                "close": rnum(last_close, 4),
+            }
+        )
+
+    sb_df = pd.DataFrame(sb_rows)
+    sb_df["risk_level"] = pd.cut(
+        sb_df["vol_1y"].fillna(0.0),
+        bins=[-1.0, 0.15, 0.40, 99.0],
+        labels=["Low", "Medium", "High"],
+    ).astype(str)
+    score_series = (
+        sb_df["ret_3m"].rank(pct=True)
+        + sb_df["sharpe_1y"].rank(pct=True)
+        + sb_df["vs_ma200"].rank(pct=True)
+    ) / 3.0 * 100.0
+    sb_df["score"] = score_series.round(1)
+
+    signals = []
+    for _, row in sb_df.iterrows():
+        if (
+            pd.notna(row["score"])
+            and row["score"] >= 66
+            and pd.notna(row["ret_3m"])
+            and row["ret_3m"] > 0
+            and pd.notna(row["vs_ma200"])
+            and row["vs_ma200"] > 0
+            and (row["rsi"] is None or row["rsi"] < 75)
+        ):
+            signals.append("Strong trend")
+        elif pd.notna(row["ret_3m"]) and row["ret_3m"] < 0 and pd.notna(row["vs_ma200"]) and row["vs_ma200"] < 0:
+            signals.append("Weak trend")
+        else:
+            signals.append("Neutral")
+    sb_df["signal"] = signals
+    sb_df = sb_df.sort_values("score", ascending=False).reset_index(drop=True)
+    scoreboard = [{k: (None if pd.isna(v) else v) for k, v in rec.items()} for rec in sb_df.to_dict(orient="records")]
+
+    # 2. Asset daily log-return correlation matrix (2016 onward, grouped by asset class)
+    type_order = {"Stock Index": 0, "Currency": 1, "Commodity": 2, "Cryptocurrency": 3}
+    ordered_assets = sorted(
+        scoreboard,
+        key=lambda r: (type_order.get(r["type"], 9), r["symbol"]),
+    )
+    ordered_syms = [r["symbol"] for r in ordered_assets]
+    ret_sub = full[full["date"] >= "2016-01-01"].pivot_table(
+        index="date", columns="symbol", values="log_ret_1d", aggfunc="last"
+    )
+    ret_sub = ret_sub.reindex(columns=ordered_syms)
+    acorr = ret_sub.corr()
+    asset_corr = {
+        "symbols": ordered_syms,
+        "names": [r["name"] for r in ordered_assets],
+        "types": [r["type"] for r in ordered_assets],
+        "matrix": [
+            [rnum(acorr.loc[r_sym, c_sym], 2) or 0.0 for c_sym in ordered_syms]
+            for r_sym in ordered_syms
+        ],
+    }
+
+    # 3. Engineered feature + target correlation matrix on training rows (figure 08)
+    feat_cols = [
+        "log_ret_1d", "ret_1d_lag1", "ret_5d", "ret_21d", "ret_63d",
+        "close_to_ma20", "close_to_ma50", "close_to_ma200", "ma20_vs_ma50", "rsi_14",
+        "vol_5d", "vol_21d", "vol_ratio", "drawdown", "dist_from_high_252",
+        "range_pct", "body_pct", "gap_pct", "dayofweek", "month",
+        "is_stock", "is_currency", "is_commodity", "is_cryptocurrency",
+        "ret_1d_winsor", "extreme_return", TARGET,
     ]
+    available_feats = [col for col in feat_cols if col in train.columns]
+    fcorr = train[available_feats].corr()
+    feature_corr = {
+        "features": available_feats,
+        "target_corr": {
+            col: rnum(fcorr.loc[col, TARGET], 3) or 0.0
+            for col in available_feats
+            if col != TARGET
+        },
+        "matrix": [
+            [rnum(fcorr.loc[r_col, c_col], 2) or 0.0 for c_col in available_feats]
+            for r_col in available_feats
+        ],
+    }
+
+    # 4. Daily return distributions by asset class (figure 05)
+    class_distributions = []
+    for asset_type, grp in full.groupby("asset_type"):
+        lr = grp["log_ret_1d"].dropna()
+        sb_cls = sb_df[sb_df["type"] == str(asset_type)]
+        class_distributions.append(
+            {
+                "type": str(asset_type),
+                "assets": int(grp["symbol"].nunique()),
+                "rows": int(len(grp)),
+                "p01": rnum(lr.quantile(0.01), 4),
+                "p05": rnum(lr.quantile(0.05), 4),
+                "p25": rnum(lr.quantile(0.25), 4),
+                "median": rnum(lr.median(), 4),
+                "p75": rnum(lr.quantile(0.75), 4),
+                "p95": rnum(lr.quantile(0.95), 4),
+                "p99": rnum(lr.quantile(0.99), 4),
+                "mean_daily": rnum(lr.mean(), 5),
+                "ann_vol": rnum(lr.std() * np.sqrt(252), 4),
+                "pos_risk_rate": rnum(grp[TARGET].mean(), 4),
+                "avg_vol_1y": rnum(sb_cls["vol_1y"].mean(), 4),
+                "avg_ret_12m": rnum(sb_cls["ret_12m"].mean(), 4),
+            }
+        )
+    class_distributions.sort(key=lambda r: r["ann_vol"] or 0.0, reverse=True)
+
+    # 5. Monthly close history from 2018-01 onward for interactive normalised comparison (figure 03)
+    perf_sub = full[full["date"] >= "2018-01-01"].copy()
+    perf_sub["ym"] = perf_sub["date"].dt.to_period("M").astype(str)
+    monthly = perf_sub.groupby(["ym", "symbol"], sort=True)["close"].last().unstack("symbol").sort_index()
+    norm_perf = {
+        "dates": [str(idx) for idx in monthly.index],
+        "prices": {
+            sym: [rnum(v, 4) for v in monthly[sym].tolist()]
+            for sym in monthly.columns
+        },
+    }
+
+    return {
+        "as_of": as_of,
+        "cleaning_summary": {
+            "raw_rows": 192026,
+            "model_rows": int(len(full)),
+            "ohlc_repaired": 3533,
+            "flat_bars": 8798,
+            "fx_zero_volume_rows": 48589,
+            "other_zero_volume_rows": 5288,
+            "extreme_returns_z6": 251,
+            "max_calendar_gap_days": 216,
+            "calendar_gaps_gt10d": 22,
+        },
+        "scoreboard": scoreboard,
+        "asset_corr": asset_corr,
+        "feature_corr": feature_corr,
+        "class_distributions": class_distributions,
+        "norm_perf": norm_perf,
+    }
 
 
 def downsample(frame: pd.DataFrame) -> pd.DataFrame:
@@ -352,6 +615,7 @@ def main() -> None:
                 **test_metrics,
                 "params": MODEL_PARAMS[name],
                 "curves": curve_points(y_test, p_test),
+                "threshold_curve": threshold_curve(y_test, p_test, threshold),
                 "importance": importance_rows(model),
             }
         )
@@ -415,6 +679,8 @@ def main() -> None:
                     "close": [num(value) for value in sample["close"]],
                     "drawdown": [num(value) for value in sample["drawdown"]],
                     "vol_21d": [num(value) for value in sample["vol_21d"]],
+                    "rsi_14": [num(value) for value in sample["rsi_14"]],
+                    "ret_21d": [num(value) for value in sample["ret_21d"]],
                     "label": [int(value) for value in sample[TARGET]],
                     "proba": {
                         card["name"]: [round(float(value), 4) for value in sample[card["name"]]]
@@ -426,6 +692,10 @@ def main() -> None:
 
     best = cards[0]["name"]
     assets.sort(key=lambda asset: asset["latest"]["scores"][best]["probability"], reverse=True)
+    assets_by_sym = {asset["symbol"]: asset for asset in assets}
+    bounds = feature_bounds(x_train, numeric_features)
+    log("Computing EDA analytics bundle...")
+    eda = compute_eda(train, test, meta, assets_by_sym)
 
     by_type = []
     for asset_type, group in scored.groupby("asset_type"):
@@ -469,6 +739,8 @@ def main() -> None:
         "models": cards,
         "reported": REPORTED,
         "feature_columns": numeric_features + categorical_features,
+        "feature_bounds": bounds,
+        "eda": eda,
         "assets": assets,
     }
 

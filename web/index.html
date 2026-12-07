@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
   <script>
     (function () {
       try {
@@ -54,6 +54,11 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>
           <span>Screener</span>
           <kbd>3</kbd>
+        </button>
+        <button type="button" class="nav-tab" data-view="eda">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="2.5"/><circle cx="13.5" cy="9.5" r="2.5"/><circle cx="18.5" cy="5.5" r="2.5"/><path d="M3 3v18h18"/></svg>
+          <span>EDA &amp; Corr</span>
+          <kbd>4</kbd>
         </button>
       </nav>
     </div>
@@ -114,7 +119,7 @@
               </div>
               <span id="chart-dates" class="mono muted-sm"></span>
             </div>
-            <div id="hover-readout" class="hover-readout mono">Move cursor across charts to inspect synchronized session values</div>
+            <div id="hover-readout" class="hover-readout mono">Move cursor to inspect · Click chart to replay date in AI simulator</div>
           </div>
 
           <div class="charts-split">
@@ -147,18 +152,21 @@
           <section class="block sim-block">
             <div class="block-head">
               <div>
-                <h3>Scenario Stress Simulator</h3>
-                <span class="muted-sm">Override latest session features · live <code>POST /api/predict</code></span>
+                <h3>Scenario Stress Simulator <span id="replay-badge" class="tag info" hidden></span></h3>
+                <span class="muted-sm">Override session features · live <code>POST /api/predict</code> with driver attribution</span>
               </div>
               <div class="btn-row">
                 <button type="button" class="btn-outline" data-preset="shock">Vol Shock</button>
                 <button type="button" class="btn-outline" data-preset="selloff">Crash</button>
                 <button type="button" class="btn-outline" data-preset="overbought">Overbought</button>
+                <button id="toggle-all-feats" type="button" class="btn-outline">All 23 Features</button>
                 <button id="reset" type="button" class="btn-outline">Reset</button>
               </div>
             </div>
             <div id="sliders" class="sim-controls"></div>
+            <div id="extra-sliders" class="sim-extra" hidden></div>
             <div id="scenario" class="sim-results"></div>
+            <div id="scenario-explain" class="sim-explain"></div>
           </section>
 
           <section class="block feat-block">
@@ -176,6 +184,7 @@
 
     <section id="view-models" class="page-shell" hidden></section>
     <section id="view-screener" class="page-shell" hidden></section>
+    <section id="view-eda" class="page-shell" hidden></section>
 
     <footer class="site-footer">
       <div class="footer-left">
@@ -203,7 +212,7 @@
     </footer>
   </div>
 
-  <script src="config.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="config.js?v=5"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

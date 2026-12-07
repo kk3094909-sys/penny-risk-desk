@@ -61,6 +61,11 @@ const FEATURE_GROUPS = [
   { title: "Candle & Calendar", keys: ["range_pct", "body_pct", "gap_pct", "extreme_return", "dayofweek", "month"] },
 ];
 
+const ALL_TYPE_OPTIONS = ["Stock Index", "Currency", "Commodity", "Cryptocurrency"];
+const EXTRA_FEATURE_KEYS = FEATURE_GROUPS
+  .flatMap((g) => g.keys)
+  .filter((k) => !SLIDERS.some((s) => s.key === k));
+
 const state = {
   data: null,
   liveApi: true,
@@ -74,14 +79,33 @@ const state = {
   priceMode: "close",
   chartModel: "ALL",
   labModel: null,
+  labThr: null,
   screenerQuery: "",
   screenerType: "All",
   screenerSort: { key: "rf", dir: -1 },
   scenario: null,
+  extraOverrides: {},
+  allFeaturesOpen: false,
+  replayDate: null,
+  baselineExplain: null,
   timer: 0,
   syncHooks: [],
   modelsRendered: false,
   screenerRendered: false,
+  edaRendered: false,
+  edaColorBy: "type",
+  edaType: "All",
+  edaSignal: "All",
+  edaBarMetric: "ret_12m",
+  edaDistTab: "boxplot",
+  edaPerfSyms: ["^GSPC", "^IXIC", "GC=F", "CL=F", "EURUSD=X", "BTC-USD"],
+  edaPerfStart: "2018-01",
+  edaPerfLog: true,
+  edaCorrPin: "BTC-USD",
+  edaFeatPin: "vol_21d",
+  edaSort: { key: "score", dir: -1 },
+  batchShock: null,
+  batchShockInputs: { vol_21d: 0.25, drawdown: -0.10, ret_21d: -0.15 },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -102,6 +126,7 @@ function setTheme(theme) {
   if (state.data) {
     renderCharts();
     if (state.modelsRendered) renderModelLab();
+    if (state.edaRendered) renderEda();
   }
 }
 
@@ -185,6 +210,7 @@ function hydrateData(data) {
   renderDesk();
   if (state.view === "models") renderModelLab();
   if (state.view === "screener") renderScreener();
+  if (state.view === "eda") renderEda();
 }
 
 async function boot() {
@@ -376,8 +402,11 @@ function renderDesk() {
 
   renderCharts();
   renderSliders();
+  renderExtraSliders();
   renderFeatures();
+  renderReplayBadge();
   renderScenario();
+  if (state.liveApi && !state.scenario) fetchBaselineExplain(asset.symbol);
 }
 
 function modelSlotHtml(model, probability) {
@@ -655,6 +684,82 @@ function renderSyncChart(containerId, opts) {
     state.syncHooks.forEach((fn) => fn(null));
     updateHoverReadout(n - 1, opts.dates, opts.asset, opts.startIdx);
   });
+
+  hit.addEventListener("click", (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rect.left) * (w / rect.width);
+    const ratio = Math.max(0, Math.min(1, (mx - padL) / plotW));
+    const idx = Math.round(ratio * Math.max(n - 1, 1));
+    replayHistoricalIndex(opts.asset, opts.startIdx + idx);
+  });
+}
+
+function replayHistoricalIndex(asset, absIdx) {
+  const sr = asset.series;
+  if (!sr || absIdx < 0 || absIdx >= sr.date.length) return;
+  const dt = sr.date[absIdx];
+  const updates = {};
+  if (sr.rsi_14 && sr.rsi_14[absIdx] != null) updates.rsi_14 = Number(sr.rsi_14[absIdx].toFixed(1));
+  if (sr.vol_21d && sr.vol_21d[absIdx] != null) updates.vol_21d = Number(sr.vol_21d[absIdx].toFixed(3));
+  if (sr.drawdown && sr.drawdown[absIdx] != null) updates.drawdown = Number(sr.drawdown[absIdx].toFixed(3));
+  if (sr.ret_21d && sr.ret_21d[absIdx] != null) updates.ret_21d = Number(sr.ret_21d[absIdx].toFixed(3));
+  for (const [k, v] of Object.entries(updates)) {
+    const input = $(`ov-${k}`);
+    const slider = SLIDERS.find((s) => s.key === k);
+    if (input && slider) {
+      input.min = Math.min(Number(input.min), v);
+      input.max = Math.max(Number(input.max), v);
+      input.value = v;
+      $(`ovl-${k}`).textContent = slider.format(v);
+    }
+  }
+  state.replayDate = dt;
+  renderReplayBadge();
+  if (state.liveApi) {
+    rescore().catch(() => {});
+  } else {
+    $("scenario").innerHTML = `<div class="sim-note">Replayed ${esc(dt)} state in sliders. Connect <code>penny-api</code> for live model rescoring.</div>`;
+  }
+}
+
+function renderReplayBadge() {
+  const badge = $("replay-badge");
+  if (!badge) return;
+  if (state.replayDate) {
+    badge.hidden = false;
+    badge.textContent = `Replaying ${state.replayDate}`;
+  } else {
+    badge.hidden = true;
+    badge.textContent = "";
+  }
+}
+
+function renderExtraSliders() {
+  const host = $("extra-sliders");
+  if (!host) return;
+  host.hidden = !state.allFeaturesOpen;
+  if (!state.allFeaturesOpen) return;
+  const asset = selected();
+  const base = asset.latest.features;
+  const bounds = state.data.feature_bounds || {};
+  const activeType = state.extraOverrides.asset_type ?? base.asset_type ?? asset.type;
+  const typeSelect = `
+    <div class="sim-num-field">
+      <label for="ex-asset_type"><span>asset_type</span><span class="mono">class</span></label>
+      <select id="ex-asset_type" data-ex="asset_type">
+        ${ALL_TYPE_OPTIONS.map((t) => `<option value="${esc(t)}" ${t === activeType ? "selected" : ""}>${esc(t)}</option>`).join("")}
+      </select>
+    </div>`;
+  const numInputs = EXTRA_FEATURE_KEYS.filter((k) => k in base).map((k) => {
+    const raw = state.extraOverrides[k] ?? Number(base[k] ?? 0);
+    const b = bounds[k] || {};
+    const step = (k === "dayofweek" || k === "month" || k === "extreme_return") ? 1 : 0.005;
+    return `<div class="sim-num-field">
+      <label for="ex-${k}"><span>${esc(labelOf(k))}</span><span class="mono">${b.p05 != null ? `${b.p05}..${b.p95}` : ""}</span></label>
+      <input id="ex-${k}" data-ex="${k}" type="number" step="${step}" value="${Number(raw).toFixed(step === 1 ? 0 : 4)}" />
+    </div>`;
+  }).join("");
+  host.innerHTML = typeSelect + numInputs;
 }
 
 function renderSliders() {
@@ -675,27 +780,33 @@ function renderSliders() {
 
 function renderFeatures() {
   const features = selected().latest.features;
-  $("feature-meta").textContent = `${selected().latest.date} · asset_type=${features.asset_type ?? selected().type}`;
+  const tCorr = state.data.eda?.feature_corr?.target_corr || {};
+  $("feature-meta").textContent = `${selected().latest.date} · asset_type=${features.asset_type ?? selected().type} · click any feature to edit`;
   $("features").innerHTML = FEATURE_GROUPS.map((group) => `
     <div class="feat-group">
       <h4>${esc(group.title)}</h4>
-      ${group.keys.filter((k) => k in features).map((k) =>
-        `<div class="feat-item"><span>${esc(labelOf(k))}</span><strong>${esc(featureText(k, features[k]))}</strong></div>`
-      ).join("")}
+      ${group.keys.filter((k) => k in features).map((k) => {
+        const r = tCorr[k];
+        const rTag = r != null ? `<em class="feat-r" title="Pearson correlation with target_high_risk in train set">r=${r >= 0 ? "+" : ""}${r.toFixed(2)}</em>` : "";
+        return `<div class="feat-item" data-focus-feat="${k}"><span>${esc(labelOf(k))}${rTag}</span><strong>${esc(featureText(k, features[k]))}</strong></div>`;
+      }).join("")}
     </div>`).join("");
 }
 
 function renderScenario() {
+  const explainHost = $("scenario-explain");
   if (!state.scenario) {
     const msg = state.liveApi
-      ? "Baseline recorded session active. Adjust parameters or click a shock preset to rescore live via penny-api."
+      ? "Baseline recorded session active. Drag sliders, click chart points to replay a date, or open All 23 Features."
       : "Static snapshot active. Configure window.PENNY_API in config.js for live slider rescoring.";
     $("scenario").innerHTML = `<div class="sim-note">${esc(msg)}</div>`;
+    renderExplainPanel(explainHost, null, state.baselineExplain);
     return;
   }
   const latestScores = selected().latest.scores;
+  const scores = state.scenario.scores || state.scenario;
   $("scenario").innerHTML = state.data.models.map((m) => {
-    const sc = state.scenario[m.name];
+    const sc = scores[m.name];
     const base = latestScores[m.name].probability;
     const diff = (sc.probability - base) * 100;
     const sign = diff >= 0 ? "+" : "";
@@ -705,11 +816,53 @@ function renderScenario() {
       <small>${sign}${diff.toFixed(1)}pp · <span class="tag ${sc.flag ? "hot" : "calm"}">${sc.flag ? "FLAG" : "PASS"}</span></small>
     </div>`;
   }).join("");
+  renderExplainPanel(explainHost, state.scenario.override_effects, state.scenario.sensitivities);
+}
+
+function renderExplainPanel(host, effects, sensitivities) {
+  if (!host) return;
+  if ((!effects || !effects.length) && (!sensitivities || !sensitivities.length)) {
+    host.innerHTML = "";
+    return;
+  }
+  const maxEff = Math.max(...(effects || []).map((e) => Math.abs(e.effect)), 0.01);
+  const effHtml = effects && effects.length ? `
+    <div>
+      <div class="explain-head"><span>Active Override Attribution (${esc(bestModel().name)})</span><span class="muted-sm">Leave-one-out exact Δ prob</span></div>
+      <div class="attr-list" style="margin-top:6px;">
+        ${effects.slice(0, 6).map((e) => {
+          const pp = e.effect * 100;
+          const up = pp >= 0;
+          return `<div class="attr-row">
+            <span>${esc(labelOf(e.feature))}</span>
+            <div class="attr-bar-bg"><i class="${up ? "up" : "down"}" style="width:${Math.min(100, (Math.abs(e.effect) / maxEff) * 100)}%"></i></div>
+            <span class="mono" style="text-align:right;color:var(${up ? "--red" : "--green"})">${up ? "+" : ""}${pp.toFixed(1)}pp</span>
+          </div>`;
+        }).join("")}
+      </div>
+    </div>` : "";
+
+  const sensHtml = sensitivities && sensitivities.length ? `
+    <div>
+      <div class="explain-head"><span>+1σ Local Sensitivity Probe</span><span class="muted-sm">Click any driver to apply +1σ shock live</span></div>
+      <div class="sens-strip" style="margin-top:6px;">
+        ${sensitivities.slice(0, 6).map((s) => {
+          const pp = s.delta_best * 100;
+          const up = pp >= 0;
+          return `<button type="button" class="sens-chip" data-nudge="${esc(s.feature)}" data-step="${s.step}" title="Apply +${s.step} to ${esc(s.feature)}">
+            <span>${esc(labelOf(s.feature))}</span>
+            <span class="${up ? "sens-up" : "sens-dn"}">${up ? "+" : ""}${pp.toFixed(1)}pp</span>
+          </button>`;
+        }).join("")}
+      </div>
+    </div>` : "";
+
+  host.innerHTML = `<div class="explain-panel">${effHtml}${sensHtml}</div>`;
 }
 
 function overrides() {
   const base = selected().latest.features;
-  const changed = {};
+  const changed = { ...state.extraOverrides };
   for (const s of SLIDERS) {
     const input = $(`ov-${s.key}`);
     if (!input) continue;
@@ -719,10 +872,26 @@ function overrides() {
   return changed;
 }
 
+async function fetchBaselineExplain(sym) {
+  try {
+    const response = await fetch(api("/api/predict"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol: sym, overrides: {} }),
+    });
+    if (!response.ok || sym !== state.symbol || state.scenario) return;
+    const payload = await response.json();
+    state.baselineExplain = payload.sensitivities || null;
+    if (!state.scenario) renderExplainPanel($("scenario-explain"), null, state.baselineExplain);
+  } catch (_) {}
+}
+
 async function rescore() {
   const changed = overrides();
   if (!Object.keys(changed).length) {
     state.scenario = null;
+    state.replayDate = null;
+    renderReplayBadge();
     renderScenario();
     return;
   }
@@ -732,8 +901,7 @@ async function rescore() {
     body: JSON.stringify({ symbol: state.symbol, overrides: changed }),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const payload = await response.json();
-  state.scenario = payload.scores;
+  state.scenario = await response.json();
   renderScenario();
 }
 
@@ -809,13 +977,26 @@ function renderModelLab() {
   }).join("");
 
   const labModel = modelByName(state.labModel);
+  if (state.labThr == null) state.labThr = labModel.threshold;
+  const curve = labModel.threshold_curve || [];
+  const nearestPoint = curve.length
+    ? curve.reduce((best, p) => (Math.abs(p.t - state.labThr) < Math.abs(best.t - state.labThr) ? p : best), curve[0])
+    : { t: labModel.threshold, acc: labModel.accuracy, f1: labModel.f1, prec: labModel.precision, rec: labModel.recall, ...(labModel.confusion || { tn: 0, fp: 0, fn: 0, tp: 0 }) };
+  const flaggedAtThr = state.data.assets
+    .filter((a) => (a.latest.scores[labModel.name]?.probability ?? 0) >= nearestPoint.t);
+
   const maxShare = Math.max(...(labModel.importance || []).map((r) => r.share), 0.01);
-  const impBars = (labModel.importance || []).map((r) => `
+  const impBars = (labModel.importance || []).map((r) => {
+    const dirTag = r.coef != null
+      ? `<span class="muted-sm" style="margin-left:4px;color:var(${r.coef >= 0 ? "--red" : "--green"})">${r.coef >= 0 ? "↑risk" : "↓risk"}</span>`
+      : "";
+    return `
     <div class="imp-item">
-      <span>${esc(labelOf(r.feature))}</span>
+      <span>${esc(labelOf(r.feature))}${dirTag}</span>
       <div class="imp-track"><i style="width:${(r.share / maxShare) * 100}%;background:${modelColor(labModel.name)}"></i></div>
       <span class="mono" style="text-align:right">${(r.share * 100).toFixed(1)}%</span>
-    </div>`).join("");
+    </div>`;
+  }).join("");
 
   const typeRows = ds.by_type.map((row) => {
     const rf = row.models?.["Random Forest"]?.roc_auc;
@@ -892,6 +1073,54 @@ function renderModelLab() {
 
     <div class="grid-3">${cmCards}</div>
 
+    <section class="block pad-block">
+      <div class="block-head">
+        <div>
+          <h3>Interactive Decision Threshold Explorer · ${esc(labModel.name)}</h3>
+          <span class="muted-sm">Adjust classification cutoff across test window (${ds.test_rows.toLocaleString()} rows) and inspect live asset flags</span>
+        </div>
+        <div class="btn-row">
+          <div id="thr-model-toggle" class="seg-bar">
+            ${state.data.models.map((m) => `<button type="button" class="seg ${m.name === labModel.name ? "active" : ""}" data-thrm="${esc(m.name)}">${esc(m.name === "Logistic Regression" ? "LogReg" : m.name)}</button>`).join("")}
+          </div>
+          <button id="thr-reset" type="button" class="btn-outline">Reset Optimal F1 (${labModel.threshold.toFixed(4)})</button>
+        </div>
+      </div>
+      <div class="thr-grid">
+        <div>
+          <div class="thr-slider-row">
+            <span class="muted-sm mono">CUTOFF</span>
+            <input id="thr-slider" class="shadcn-range" type="range" min="0" max="${Math.max(0, curve.length - 1)}" step="1" value="${Math.max(0, curve.findIndex((p) => p.t === nearestPoint.t))}" />
+            <strong id="thr-val">${nearestPoint.t.toFixed(4)}</strong>
+          </div>
+          <div class="thr-stat-strip">
+            <div class="thr-stat"><span>F1 (+)</span><strong>${nearestPoint.f1.toFixed(4)}</strong></div>
+            <div class="thr-stat"><span>Precision</span><strong>${pct(nearestPoint.prec)}</strong></div>
+            <div class="thr-stat"><span>Recall</span><strong>${pct(nearestPoint.rec)}</strong></div>
+            <div class="thr-stat"><span>Accuracy</span><strong>${pct(nearestPoint.acc)}</strong></div>
+          </div>
+          <div class="cm-matrix">
+            <div class="cm-box"><span>True Negative</span><strong>${nearestPoint.tn.toLocaleString()}</strong></div>
+            <div class="cm-box fp"><span>False Positive</span><strong>${nearestPoint.fp.toLocaleString()}</strong></div>
+            <div class="cm-box fn"><span>False Negative</span><strong>${nearestPoint.fn.toLocaleString()}</strong></div>
+            <div class="cm-box tp"><span>True Positive</span><strong>${nearestPoint.tp.toLocaleString()}</strong></div>
+          </div>
+        </div>
+        <div>
+          <div class="explain-head">
+            <span>Latest Assets Flagged at Thr ${nearestPoint.t.toFixed(4)}</span>
+            <span class="tag ${flaggedAtThr.length ? "hot" : "calm"}">${flaggedAtThr.length} / ${state.data.assets.length}</span>
+          </div>
+          <p class="muted-sm" style="margin:6px 0 4px;">Click any flagged asset below to inspect its telemetry in Desk.</p>
+          <div class="flag-pills">
+            ${flaggedAtThr.length
+              ? flaggedAtThr.map((a) => `<button type="button" class="flag-pill hot" data-thrjump="${esc(a.symbol)}">${esc(a.name)} · ${pct(a.latest.scores[labModel.name]?.probability)}</button>`).join("")
+              : `<span class="muted-sm">No assets exceed threshold ${nearestPoint.t.toFixed(4)} on latest session.</span>`}
+          </div>
+        </div>
+      </div>
+    </section>
+
     <div class="grid-2">
       <section class="block pad-block">
         <div class="block-head">
@@ -956,7 +1185,35 @@ function renderModelLab() {
     const btn = ev.target.closest("[data-labm]");
     if (!btn) return;
     state.labModel = btn.dataset.labm;
+    state.labThr = modelByName(state.labModel).threshold;
     renderModelLab();
+  });
+
+  $("thr-model-toggle")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-thrm]");
+    if (!btn) return;
+    state.labModel = btn.dataset.thrm;
+    state.labThr = modelByName(state.labModel).threshold;
+    renderModelLab();
+  });
+
+  $("thr-slider")?.addEventListener("input", (ev) => {
+    const m = modelByName(state.labModel);
+    const pt = (m.threshold_curve || [])[Number(ev.target.value)];
+    if (!pt) return;
+    state.labThr = pt.t;
+    renderModelLab();
+  });
+
+  $("thr-reset")?.addEventListener("click", () => {
+    state.labThr = modelByName(state.labModel).threshold;
+    renderModelLab();
+  });
+
+  $("view-models").querySelectorAll("[data-thrjump]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      jumpToAsset(btn.dataset.thrjump);
+    });
   });
 }
 
@@ -1084,30 +1341,71 @@ function drawMultiCurve(containerId, hoverId, key, opts) {
   });
 }
 
+function jumpToAsset(sym) {
+  state.symbol = sym;
+  state.scenario = null;
+  state.replayDate = null;
+  state.extraOverrides = {};
+  state.baselineExplain = null;
+  switchView("desk");
+  renderList();
+  renderDesk();
+}
+
 function screenerRows() {
   const q = state.screenerQuery.trim().toLowerCase();
+  const shockMap = state.batchShock
+    ? Object.fromEntries((state.batchShock.assets || []).map((x) => [x.symbol, x]))
+    : {};
   return state.data.assets
     .filter((a) => {
       const typeOk = state.screenerType === "All" || a.type === state.screenerType;
       const text = `${a.name} ${a.symbol} ${a.country} ${a.type}`.toLowerCase();
       return typeOk && (!q || text.includes(q));
     })
-    .map((a) => ({
-      asset: a,
-      symbol: a.symbol,
-      name: a.name,
-      type: a.type,
-      close: a.latest.close ?? 0,
-      vol: a.latest.vol_21d ?? 0,
-      dd: a.latest.drawdown ?? 0,
-      rsi: a.latest.rsi_14 ?? 0,
-      rf: a.latest.scores["Random Forest"]?.probability ?? 0,
-      xgb: a.latest.scores["XGBoost"]?.probability ?? 0,
-      lr: a.latest.scores["Logistic Regression"]?.probability ?? 0,
-      cons: consensusCount(a),
-      auc: a.test_stats?.models?.[bestModel().name]?.roc_auc ?? 0,
-      label: a.latest.label,
-    }));
+    .map((a) => {
+      const sh = shockMap[a.symbol];
+      const rfScore = sh?.after?.["Random Forest"] || a.latest.scores["Random Forest"];
+      const xgbScore = sh?.after?.["XGBoost"] || a.latest.scores["XGBoost"];
+      const lrScore = sh?.after?.["Logistic Regression"] || a.latest.scores["Logistic Regression"];
+      const cons = sh ? sh.after_cons : consensusCount(a);
+      return {
+        asset: a,
+        shocked: sh || null,
+        symbol: a.symbol,
+        name: a.name,
+        type: a.type,
+        close: a.latest.close ?? 0,
+        vol: a.latest.vol_21d ?? 0,
+        dd: a.latest.drawdown ?? 0,
+        rsi: a.latest.rsi_14 ?? 0,
+        rf: rfScore?.probability ?? 0,
+        rfFlag: Boolean(rfScore?.flag),
+        rfDelta: sh ? (rfScore?.delta ?? 0) : null,
+        xgb: xgbScore?.probability ?? 0,
+        xgbFlag: Boolean(xgbScore?.flag),
+        xgbDelta: sh ? (xgbScore?.delta ?? 0) : null,
+        lr: lrScore?.probability ?? 0,
+        lrFlag: Boolean(lrScore?.flag),
+        lrDelta: sh ? (lrScore?.delta ?? 0) : null,
+        cons,
+        flipped: Boolean(sh && sh.before_cons < 2 && sh.after_cons >= 2),
+        auc: a.test_stats?.models?.[bestModel().name]?.roc_auc ?? 0,
+        label: a.latest.label,
+      };
+    });
+}
+
+async function runBatchShock(overridesObj) {
+  if (!state.liveApi) return;
+  const resp = await fetch(api("/api/batch-shock"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ overrides: overridesObj, mode: "delta" }),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  state.batchShock = await resp.json();
+  renderScreener();
 }
 
 function renderScreener() {
@@ -1125,6 +1423,17 @@ function renderScreener() {
     return `<th class="sortable ${isNum ? "num" : ""}" data-sk="${k}">${esc(label)}${mark}</th>`;
   };
 
+  const sh = state.batchShock;
+  const shSummary = sh
+    ? `<span class="tag hot">SHOCK ACTIVE · 2+/3 Consensus: ${sh.consensus.before_2plus} → ${sh.consensus.after_2plus} flagged</span>`
+    : `<span class="muted-sm">Batch-score all 34 assets simultaneously via live <code>POST /api/batch-shock</code></span>`;
+
+  const deltaHtml = (d) => {
+    if (d == null || Math.abs(d) < 0.002) return "";
+    const pp = d * 100;
+    return `<span class="delta-pill ${pp >= 0 ? "up" : "down"}">${pp >= 0 ? "+" : ""}${pp.toFixed(1)}</span>`;
+  };
+
   $("view-screener").innerHTML = `
     <section class="block pad-block">
       <div class="block-head">
@@ -1140,6 +1449,31 @@ function renderScreener() {
           <button id="export-csv" type="button" class="btn-outline">Export CSV</button>
         </div>
       </div>
+
+      <div class="shock-bar">
+        <div class="shock-row">
+          <div>
+            <strong>Market-Wide Stress Simulator</strong>
+            <div style="margin-top:2px;">${shSummary}</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn-outline" data-bshock="vol_surge">Vol Surge (+25pp)</button>
+            <button type="button" class="btn-outline" data-bshock="global_crash">Global Crash</button>
+            <button type="button" class="btn-outline" data-bshock="vol_crush">Vol Crush (-15pp)</button>
+            <button id="bshock-reset" type="button" class="btn-outline">Reset Baseline</button>
+          </div>
+        </div>
+        <div class="shock-row">
+          <div class="shock-inputs">
+            <label class="shock-input"><span>Δ 21d Vol</span><input id="bs-vol" type="number" step="0.05" value="${state.batchShockInputs.vol_21d}" /></label>
+            <label class="shock-input"><span>Δ Drawdown</span><input id="bs-dd" type="number" step="0.05" value="${state.batchShockInputs.drawdown}" /></label>
+            <label class="shock-input"><span>Δ 21d Return</span><input id="bs-ret" type="number" step="0.05" value="${state.batchShockInputs.ret_21d}" /></label>
+            <button id="bshock-run" type="button" class="btn-outline active">Apply Delta Shock (34 Assets)</button>
+          </div>
+          <span class="muted-sm mono">${state.liveApi ? "FastAPI batch inference ready" : "Requires live Docker API"}</span>
+        </div>
+      </div>
+
       <div class="table-scroll">
         <table class="tbl">
           <thead>
@@ -1161,17 +1495,17 @@ function renderScreener() {
           </thead>
           <tbody>
             ${rows.map((r) => `
-              <tr class="clickable" data-jump="${esc(r.symbol)}">
-                <td class="mono">${esc(r.symbol)}</td>
+              <tr class="clickable ${r.flipped ? "row-flipped" : ""}" data-jump="${esc(r.symbol)}">
+                <td class="mono">${esc(r.symbol)}${r.flipped ? ` <span class="tag hot">FLIP</span>` : ""}</td>
                 <td><strong>${esc(r.name)}</strong></td>
                 <td>${esc(r.type)}</td>
                 <td class="num">${money(r.close)}</td>
                 <td class="num">${pct(r.vol)}</td>
                 <td class="num">${pct(r.dd)}</td>
                 <td class="num">${r.rsi.toFixed(1)}</td>
-                <td class="num"><span class="tag ${r.asset.latest.scores["Random Forest"]?.flag ? "hot" : "calm"}">${pct(r.rf)}</span></td>
-                <td class="num"><span class="tag ${r.asset.latest.scores["XGBoost"]?.flag ? "hot" : "calm"}">${pct(r.xgb)}</span></td>
-                <td class="num"><span class="tag ${r.asset.latest.scores["Logistic Regression"]?.flag ? "hot" : "calm"}">${pct(r.lr)}</span></td>
+                <td class="num"><span class="tag ${r.rfFlag ? "hot" : "calm"}">${pct(r.rf)}</span>${deltaHtml(r.rfDelta)}</td>
+                <td class="num"><span class="tag ${r.xgbFlag ? "hot" : "calm"}">${pct(r.xgb)}</span>${deltaHtml(r.xgbDelta)}</td>
+                <td class="num"><span class="tag ${r.lrFlag ? "hot" : "calm"}">${pct(r.lr)}</span>${deltaHtml(r.lrDelta)}</td>
                 <td class="num">${r.cons}/3</td>
                 <td class="num">${r.auc ? r.auc.toFixed(3) : "—"}</td>
                 <td class="num"><span class="tag ${r.label ? "hot" : "calm"}">${r.label ? "HIGH" : "NORM"}</span></td>
@@ -1194,6 +1528,32 @@ function renderScreener() {
     if (!btn) return;
     state.screenerType = btn.dataset.stype;
     renderScreener();
+  });
+
+  $("bshock-run")?.addEventListener("click", () => {
+    state.batchShockInputs = {
+      vol_21d: Number($("bs-vol").value || 0),
+      drawdown: Number($("bs-dd").value || 0),
+      ret_21d: Number($("bs-ret").value || 0),
+    };
+    runBatchShock(state.batchShockInputs).catch(() => {});
+  });
+
+  $("bshock-reset")?.addEventListener("click", () => {
+    state.batchShock = null;
+    renderScreener();
+  });
+
+  $("view-screener").querySelectorAll("[data-bshock]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.bshock;
+      const shock = p === "vol_surge"
+        ? { vol_21d: 0.25, vol_5d: 0.35 }
+        : p === "global_crash"
+          ? { vol_21d: 0.20, vol_5d: 0.30, drawdown: -0.15, ret_21d: -0.15 }
+          : { vol_21d: -0.15, vol_5d: -0.20 };
+      runBatchShock(shock).catch(() => {});
+    });
   });
 
   $("export-csv").addEventListener("click", () => {
@@ -1222,13 +1582,702 @@ function renderScreener() {
 
   $("view-screener").querySelectorAll("[data-jump]").forEach((tr) => {
     tr.addEventListener("click", () => {
-      state.symbol = tr.dataset.jump;
-      state.scenario = null;
-      switchView("desk");
-      renderList();
-      renderDesk();
+      jumpToAsset(tr.dataset.jump);
     });
   });
+}
+
+/* ==================== EDA & CORRELATIONS VIEW ==================== */
+
+const CLASS_COLORS_LIGHT = {
+  "Stock Index": "#2563eb",
+  "Currency": "#059669",
+  "Commodity": "#d97706",
+  "Cryptocurrency": "#7c3aed",
+};
+const CLASS_COLORS_DARK = {
+  "Stock Index": "#60a5fa",
+  "Currency": "#34d399",
+  "Commodity": "#fbbf24",
+  "Cryptocurrency": "#a78bfa",
+};
+const PERF_PALETTE = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#dc2626", "#0891b2", "#db2777", "#65a30d"];
+
+function typeColor(type) {
+  const map = currentTheme() === "dark" ? CLASS_COLORS_DARK : CLASS_COLORS_LIGHT;
+  return map[type] || (currentTheme() === "dark" ? "#94a3b8" : "#64748b");
+}
+
+function corrColor(r) {
+  const dark = currentTheme() === "dark";
+  const clamped = Math.max(-1, Math.min(1, r || 0));
+  if (clamped >= 0) {
+    const a = (0.06 + clamped * (dark ? 0.78 : 0.72)).toFixed(2);
+    return `rgba(${dark ? "248,113,113" : "220,38,38"}, ${a})`;
+  }
+  const a = (0.06 + Math.abs(clamped) * (dark ? 0.78 : 0.72)).toFixed(2);
+  return `rgba(${dark ? "96,165,250" : "37,99,235"}, ${a})`;
+}
+
+function renderEda() {
+  const eda = state.data.eda;
+  if (!eda) {
+    $("view-eda").innerHTML = `<section class="block pad-block"><h3>EDA Analytics Unavailable</h3><p class="muted-sm">Retrain the API bundle to populate exploratory data diagnostics.</p></section>`;
+    return;
+  }
+
+  const cs = eda.cleaning_summary || {};
+  const cleanHtml = `
+    <div class="clean-strip">
+      <div class="clean-card">
+        <span>Cleaned Corpus Rows</span>
+        <strong>${(cs.raw_rows || 192026).toLocaleString()}</strong>
+        <small>${(cs.model_rows || 181356).toLocaleString()} model-ready rows through ${esc(eda.as_of)}</small>
+      </div>
+      <div class="clean-card">
+        <span>OHLC &amp; Bar Integrity</span>
+        <strong>${(cs.ohlc_repaired || 3533).toLocaleString()}</strong>
+        <small>repaired bounds · ${(cs.flat_bars || 8798).toLocaleString()} flat bars documented</small>
+      </div>
+      <div class="clean-card">
+        <span>Volume Exclusions</span>
+        <strong>${((cs.fx_zero_volume_rows || 48589) + (cs.other_zero_volume_rows || 5288)).toLocaleString()}</strong>
+        <small>0% FX volume (${(cs.fx_zero_volume_rows || 48589).toLocaleString()} rows) → volume excluded from features</small>
+      </div>
+      <div class="clean-card">
+        <span>Tail Shock Flags (|z|&gt;6)</span>
+        <strong>${(cs.extreme_returns_z6 || 251).toLocaleString()}</strong>
+        <small>real crashes preserved · Winsorized 1d return paired</small>
+      </div>
+    </div>`;
+
+  const sbAll = eda.scoreboard || [];
+  const sbFiltered = sbAll.filter((r) => state.edaType === "All" || r.type === state.edaType);
+  const { key: sk, dir: sd } = state.edaSort;
+  const sbTableRows = sbAll
+    .filter((r) => (state.edaType === "All" || r.type === state.edaType) && (state.edaSignal === "All" || r.signal === state.edaSignal))
+    .slice()
+    .sort((a, b) => {
+      const av = a[sk] ?? -999;
+      const bv = b[sk] ?? -999;
+      if (typeof av === "string") return av.localeCompare(bv) * sd;
+      return (av - bv) * sd;
+    });
+
+  const sbTh = (k, label, isNum = true) => {
+    const mark = sk === k ? (sd === -1 ? " ↓" : " ↑") : "";
+    return `<th class="sortable ${isNum ? "num" : ""}" data-edask="${k}">${esc(label)}${mark}</th>`;
+  };
+
+  $("view-eda").innerHTML = `
+    ${cleanHtml}
+
+    <div class="grid-2">
+      <section class="block pad-block">
+        <div class="block-head">
+          <div>
+            <h3>Risk vs. 12M Return (EDA 07)</h3>
+            <span class="muted-sm">Hover dots to inspect metrics · click any asset to open Desk</span>
+          </div>
+          <div class="btn-row">
+            <div id="eda-type-filter" class="seg-bar">
+              ${TYPES.map((t) => `<button type="button" class="seg ${t.key === state.edaType ? "active" : ""}" data-edatype="${esc(t.key)}">${esc(t.label)}</button>`).join("")}
+            </div>
+            <div id="eda-color-toggle" class="seg-bar">
+              <button type="button" class="seg ${state.edaColorBy === "type" ? "active" : ""}" data-edacolor="type">By Class</button>
+              <button type="button" class="seg ${state.edaColorBy === "risk" ? "active" : ""}" data-edacolor="risk">By AI Consensus</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-rel">
+          <div id="eda-scatter-pop" class="chart-popover"></div>
+          <div id="eda-scatter"></div>
+        </div>
+      </section>
+
+      <section class="block pad-block">
+        <div class="block-head">
+          <div>
+            <h3>Cross-Asset Ranking (EDA 06)</h3>
+            <span class="muted-sm">Trailing window ending ${esc(eda.as_of)} · click row to open Desk</span>
+          </div>
+          <div id="eda-bar-metric" class="seg-bar">
+            <button type="button" class="seg ${state.edaBarMetric === "ret_12m" ? "active" : ""}" data-edabm="ret_12m">12M Ret</button>
+            <button type="button" class="seg ${state.edaBarMetric === "score" ? "active" : ""}" data-edabm="score">Score</button>
+            <button type="button" class="seg ${state.edaBarMetric === "sharpe_1y" ? "active" : ""}" data-edabm="sharpe_1y">Sharpe 1Y</button>
+            <button type="button" class="seg ${state.edaBarMetric === "maxdd_1y" ? "active" : ""}" data-edabm="maxdd_1y">Max DD 1Y</button>
+          </div>
+        </div>
+        <div id="eda-rank-bars" class="div-bar-list"></div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="block pad-block">
+        <div class="block-head">
+          <div>
+            <h3>Normalised Performance · Base 100 (EDA 03)</h3>
+            <span id="eda-perf-readout" class="mono muted-sm">Select assets below to compare indexed growth</span>
+          </div>
+          <div class="btn-row">
+            <div id="eda-perf-start" class="seg-bar">
+              ${["2018-01", "2020-01", "2022-01", "2024-01"].map((st) => `<button type="button" class="seg ${state.edaPerfStart === st ? "active" : ""}" data-pstart="${st}">${st.slice(0, 4)}+</button>`).join("")}
+            </div>
+            <button id="eda-perf-log" type="button" class="btn-outline ${state.edaPerfLog ? "active" : ""}">${state.edaPerfLog ? "Log Scale" : "Linear"}</button>
+          </div>
+        </div>
+        <div id="eda-perf-chips" class="chip-picker"></div>
+        <div class="chart-rel">
+          <div id="eda-perf-pop" class="chart-popover"></div>
+          <div id="eda-perf-chart"></div>
+        </div>
+      </section>
+
+      <section class="block pad-block">
+        <div class="block-head">
+          <div>
+            <h3>Class Volatility &amp; Data Coverage (EDA 01 · 02 · 05)</h3>
+            <span id="eda-dist-sub" class="muted-sm">Interactive breakdown across all 34 assets</span>
+          </div>
+          <div id="eda-dist-tabs" class="seg-bar">
+            <button type="button" class="seg ${state.edaDistTab === "boxplot" ? "active" : ""}" data-disttab="boxplot">Return Boxplot</button>
+            <button type="button" class="seg ${state.edaDistTab === "volume" ? "active" : ""}" data-disttab="volume">Volume %</button>
+            <button type="button" class="seg ${state.edaDistTab === "coverage" ? "active" : ""}" data-disttab="coverage">Timeline</button>
+          </div>
+        </div>
+        <div id="eda-dist-box"></div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="block pad-block">
+        <div class="block-head">
+          <div>
+            <h3>Daily Log-Return Correlation Matrix (EDA 04)</h3>
+            <span id="eda-acorr-hover" class="mono muted-sm">Hover cell for Pearson r · click asset to pin pairs</span>
+          </div>
+          <span class="tag neutral">Pinned: ${esc(state.edaCorrPin)}</span>
+        </div>
+        <div class="hm-layout">
+          <div id="eda-acorr-map" class="hm-box"></div>
+          <div id="eda-acorr-side" class="hm-side"></div>
+        </div>
+      </section>
+
+      <section class="block pad-block">
+        <div class="block-head">
+          <div>
+            <h3>Engineered Features &amp; target_high_risk (EDA 08)</h3>
+            <span id="eda-fcorr-hover" class="mono muted-sm">Hover matrix cell · click row to inspect feature ties</span>
+          </div>
+          <span class="tag info">Pinned: ${esc(state.edaFeatPin)}</span>
+        </div>
+        <div class="hm-layout">
+          <div id="eda-fcorr-map" class="hm-box"></div>
+          <div id="eda-fcorr-side" class="hm-side"></div>
+        </div>
+      </section>
+    </div>
+
+    <section class="block pad-block">
+      <div class="block-head">
+        <div>
+          <h3>EDA Asset Scoreboard (${sbTableRows.length}/${sbAll.length})</h3>
+          <span class="muted-sm">Composite momentum score = mean percentile rank of 3M return, 1Y Sharpe &amp; vs MA200 (03_analysis_and_figures.py)</span>
+        </div>
+        <div id="eda-sig-filter" class="seg-bar">
+          ${["All", "Strong trend", "Neutral", "Weak trend"].map((sig) => `<button type="button" class="seg ${state.edaSignal === sig ? "active" : ""}" data-edasig="${esc(sig)}">${esc(sig)}</button>`).join("")}
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table class="tbl">
+          <thead>
+            <tr>
+              ${sbTh("name", "Asset", false)}
+              ${sbTh("type", "Class", false)}
+              ${sbTh("score", "Score")}
+              ${sbTh("signal", "Signal", false)}
+              ${sbTh("risk_level", "Vol Tier", false)}
+              ${sbTh("ret_1m", "1M Ret")}
+              ${sbTh("ret_3m", "3M Ret")}
+              ${sbTh("ret_12m", "12M Ret")}
+              ${sbTh("vol_1y", "1Y Vol")}
+              ${sbTh("sharpe_1y", "Sharpe")}
+              ${sbTh("maxdd_1y", "Max DD 1Y")}
+              ${sbTh("vs_ma200", "vs MA200")}
+              ${sbTh("volume_pct", "Vol Data")}
+            </tr>
+          </thead>
+          <tbody>
+            ${sbTableRows.map((r) => {
+              const sigCls = r.signal === "Strong trend" ? "calm" : r.signal === "Weak trend" ? "hot" : "neutral";
+              return `<tr class="clickable" data-edajump="${esc(r.symbol)}">
+                <td><strong>${esc(r.name)}</strong> <span class="muted-sm mono">${esc(r.symbol)}</span></td>
+                <td>${esc(r.type)}</td>
+                <td class="num"><strong>${r.score != null ? r.score.toFixed(1) : "—"}</strong></td>
+                <td><span class="tag ${sigCls}">${esc(r.signal)}</span></td>
+                <td>${esc(r.risk_level)}</td>
+                <td class="num">${pct(r.ret_1m)}</td>
+                <td class="num">${pct(r.ret_3m)}</td>
+                <td class="num" style="color:var(${(r.ret_12m ?? 0) >= 0 ? "--green" : "--red"})"><strong>${pct(r.ret_12m)}</strong></td>
+                <td class="num">${pct(r.vol_1y)}</td>
+                <td class="num">${r.sharpe_1y != null ? r.sharpe_1y.toFixed(2) : "—"}</td>
+                <td class="num">${pct(r.maxdd_1y)}</td>
+                <td class="num">${pct(r.vs_ma200)}</td>
+                <td class="num">${r.volume_pct != null ? `${r.volume_pct.toFixed(0)}%` : "—"}</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+
+  drawEdaScatter(sbFiltered);
+  drawEdaRankBars(sbFiltered);
+  drawEdaNormPerf(eda);
+  drawEdaDistributions(eda);
+  drawEdaAssetCorr(eda);
+  drawEdaFeatureCorr(eda);
+
+  $("eda-type-filter")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-edatype]");
+    if (!btn) return;
+    state.edaType = btn.dataset.edatype;
+    renderEda();
+  });
+  $("eda-color-toggle")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-edacolor]");
+    if (!btn) return;
+    state.edaColorBy = btn.dataset.edacolor;
+    renderEda();
+  });
+  $("eda-bar-metric")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-edabm]");
+    if (!btn) return;
+    state.edaBarMetric = btn.dataset.edabm;
+    renderEda();
+  });
+  $("eda-perf-start")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-pstart]");
+    if (!btn) return;
+    state.edaPerfStart = btn.dataset.pstart;
+    renderEda();
+  });
+  $("eda-perf-log")?.addEventListener("click", () => {
+    state.edaPerfLog = !state.edaPerfLog;
+    renderEda();
+  });
+  $("eda-dist-tabs")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-disttab]");
+    if (!btn) return;
+    state.edaDistTab = btn.dataset.disttab;
+    renderEda();
+  });
+  $("eda-sig-filter")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-edasig]");
+    if (!btn) return;
+    state.edaSignal = btn.dataset.edasig;
+    renderEda();
+  });
+  $("view-eda").querySelectorAll("[data-edask]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const next = el.dataset.edask;
+      state.edaSort = { key: next, dir: state.edaSort.key === next ? -state.edaSort.dir : -1 };
+      renderEda();
+    });
+  });
+  $("view-eda").querySelectorAll("[data-edajump]").forEach((tr) => {
+    tr.addEventListener("click", () => jumpToAsset(tr.dataset.edajump));
+  });
+}
+
+function drawEdaScatter(rows) {
+  const host = $("eda-scatter");
+  const pop = $("eda-scatter-pop");
+  if (!host || !rows.length) return;
+  const w = 540, h = 285, padL = 44, padR = 16, padT = 18, padB = 30;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const maxVol = Math.max(0.25, ...rows.map((r) => r.vol_1y || 0)) * 1.08;
+  const rets = rows.map((r) => r.ret_12m || 0);
+  const minR = Math.min(-0.15, ...rets) * 1.08;
+  const maxR = Math.max(0.15, ...rets) * 1.08;
+  const spanR = maxR - minR || 0.2;
+  const xAt = (v) => padL + (v / maxVol) * plotW;
+  const yAt = (r) => padT + (1 - (r - minR) / spanR) * plotH;
+
+  const zeroY = yAt(0);
+  const grid = [0.25, 0.5, 0.75].map((q) => {
+    const gx = padL + q * plotW;
+    const gy = padT + q * plotH;
+    return `<line x1="${padL}" x2="${w - padR}" y1="${gy.toFixed(1)}" y2="${gy.toFixed(1)}" stroke="var(--grid-line)" stroke-dasharray="3 3" />
+      <line x1="${gx.toFixed(1)}" x2="${gx.toFixed(1)}" y1="${padT}" y2="${h - padB}" stroke="var(--grid-line)" stroke-dasharray="3 3" />`;
+  }).join("");
+
+  const zeroLine = zeroY >= padT && zeroY <= h - padB
+    ? `<line x1="${padL}" x2="${w - padR}" y1="${zeroY.toFixed(1)}" y2="${zeroY.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1.2" />`
+    : "";
+
+  const riskColor = (c) => c >= 3 ? "var(--red)" : c === 2 ? "var(--amber)" : c === 1 ? "var(--cobalt)" : "var(--green)";
+  const dots = rows.map((r) => {
+    const x = xAt(r.vol_1y || 0);
+    const y = yAt(r.ret_12m || 0);
+    const fill = state.edaColorBy === "risk" ? riskColor(r.consensus || 0) : typeColor(r.type);
+    const shortSym = r.symbol.replace("=X", "").replace("-USD", "").replace("=F", "");
+    return `<g class="sc-dot" data-scsym="${esc(r.symbol)}" style="cursor:pointer">
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.5" fill="${fill}" fill-opacity="0.86" stroke="var(--card)" stroke-width="1.4" />
+      <text x="${(x + 7).toFixed(1)}" y="${(y + 3).toFixed(1)}" class="chart-axis" style="font-size:8.5px">${esc(shortSym)}</text>
+    </g>`;
+  }).join("");
+
+  host.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
+    ${grid}${zeroLine}
+    <text class="chart-axis" x="${padL - 5}" y="${padT + 8}" text-anchor="end">${pct(maxR, 0)}</text>
+    <text class="chart-axis" x="${padL - 5}" y="${(zeroY + 3).toFixed(1)}" text-anchor="end">0%</text>
+    <text class="chart-axis" x="${padL - 5}" y="${h - padB}" text-anchor="end">${pct(minR, 0)}</text>
+    <text class="chart-axis" x="${w / 2}" y="${h - 6}" text-anchor="middle">1Y Annualized Volatility → (left = lower risk)</text>
+    ${dots}
+  </svg>`;
+
+  const bySym = Object.fromEntries(rows.map((r) => [r.symbol, r]));
+  host.querySelectorAll(".sc-dot").forEach((g) => {
+    g.addEventListener("mouseenter", () => {
+      const r = bySym[g.dataset.scsym];
+      if (!r) return;
+      pop.innerHTML = `<div class="pop-date">${esc(r.name)} (${esc(r.symbol)})</div>
+        <div class="pop-row"><span class="pop-lbl">12M Return</span><span class="pop-val">${pct(r.ret_12m)}</span></div>
+        <div class="pop-row"><span class="pop-lbl">1Y Volatility</span><span class="pop-val">${pct(r.vol_1y)}</span></div>
+        <div class="pop-row"><span class="pop-lbl">Sharpe / Score</span><span class="pop-val">${(r.sharpe_1y ?? 0).toFixed(2)} / ${r.score}</span></div>
+        <div class="pop-row"><span class="pop-lbl">AI Risk Flags</span><span class="tag ${r.consensus >= 2 ? "hot" : "calm"}">${r.consensus}/3 · ${pct(r.best_prob)}</span></div>`;
+      pop.style.display = "block";
+      pop.style.right = "14px";
+      pop.style.left = "auto";
+    });
+    g.addEventListener("mouseleave", () => { pop.style.display = "none"; });
+    g.addEventListener("click", () => jumpToAsset(g.dataset.scsym));
+  });
+}
+
+function drawEdaRankBars(rows) {
+  const host = $("eda-rank-bars");
+  if (!host || !rows.length) return;
+  const key = state.edaBarMetric;
+  const sorted = rows.slice().sort((a, b) => (b[key] ?? -999) - (a[key] ?? -999));
+  const vals = sorted.map((r) => Number(r[key] ?? 0));
+  const minV = Math.min(0, ...vals);
+  const maxV = Math.max(0.01, ...vals);
+  const span = maxV - minV || 1;
+  const zeroPct = ((0 - minV) / span) * 100;
+
+  host.innerHTML = sorted.map((r) => {
+    const v = Number(r[key] ?? 0);
+    const fmt = (key === "score") ? v.toFixed(1) : key === "sharpe_1y" ? v.toFixed(2) : pct(v);
+    const p = ((v - minV) / span) * 100;
+    const left = Math.min(zeroPct, p);
+    const width = Math.max(1.5, Math.abs(p - zeroPct));
+    const col = v >= 0 ? typeColor(r.type) : "var(--red)";
+    return `<div class="div-row" data-rbjump="${esc(r.symbol)}">
+      <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><strong>${esc(r.name)}</strong></span>
+      <div class="div-track">
+        <div class="div-zero" style="left:${zeroPct.toFixed(1)}%"></div>
+        <div class="div-fill" style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%;background:${col}"></div>
+      </div>
+      <span class="mono" style="text-align:right;color:var(${v >= 0 ? "--ink" : "--red"})">${fmt}</span>
+    </div>`;
+  }).join("");
+
+  host.querySelectorAll("[data-rbjump]").forEach((el) => {
+    el.addEventListener("click", () => jumpToAsset(el.dataset.rbjump));
+  });
+}
+
+function drawEdaNormPerf(eda) {
+  const np = eda.norm_perf;
+  const chipHost = $("eda-perf-chips");
+  const chartHost = $("eda-perf-chart");
+  const pop = $("eda-perf-pop");
+  if (!np || !chipHost || !chartHost) return;
+
+  const metaBySym = Object.fromEntries((eda.scoreboard || []).map((r) => [r.symbol, r]));
+  const availableSyms = (eda.scoreboard || []).map((r) => r.symbol).filter((s) => np.prices[s]);
+  chipHost.innerHTML = availableSyms.map((s) => {
+    const active = state.edaPerfSyms.includes(s);
+    const idx = state.edaPerfSyms.indexOf(s);
+    const dotCol = active ? PERF_PALETTE[idx % PERF_PALETTE.length] : typeColor(metaBySym[s]?.type);
+    return `<button type="button" class="asset-chip ${active ? "active" : ""}" data-pchip="${esc(s)}">
+      <i style="background:${dotCol}"></i>${esc(metaBySym[s]?.name || s)}
+    </button>`;
+  }).join("");
+
+  chipHost.querySelectorAll("[data-pchip]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sym = btn.dataset.pchip;
+      if (state.edaPerfSyms.includes(sym)) {
+        if (state.edaPerfSyms.length > 1) state.edaPerfSyms = state.edaPerfSyms.filter((s) => s !== sym);
+      } else {
+        state.edaPerfSyms = state.edaPerfSyms.concat(sym).slice(-8);
+      }
+      renderEda();
+    });
+  });
+
+  const startIdx = Math.max(0, np.dates.findIndex((d) => d >= state.edaPerfStart));
+  const dates = np.dates.slice(startIdx);
+  const series = state.edaPerfSyms.map((sym, i) => {
+    const slice = (np.prices[sym] || []).slice(startIdx);
+    const firstValid = slice.find((v) => v != null && v > 0);
+    const norm = slice.map((v) => (v != null && firstValid ? (v / firstValid) * 100 : null));
+    const vals = state.edaPerfLog ? norm.map((v) => (v != null && v > 0 ? Math.log10(v) : null)) : norm;
+    return { symbol: sym, name: metaBySym[sym]?.name || sym, color: PERF_PALETTE[i % PERF_PALETTE.length], norm, vals };
+  });
+
+  const allY = series.flatMap((s) => s.vals).filter((v) => v != null);
+  const minY = allY.length ? Math.min(...allY) : 1;
+  const maxY = allY.length ? Math.max(...allY) : 2;
+  const spanY = maxY - minY || 1;
+  const w = 540, h = 230, padL = 44, padR = 14, padT = 14, padB = 26;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const n = dates.length;
+  const xAt = (i) => padL + (i / Math.max(n - 1, 1)) * plotW;
+  const yAt = (v) => padT + (1 - (v - minY) / spanY) * plotH;
+
+  const base100 = state.edaPerfLog ? Math.log10(100) : 100;
+  const baseLine = base100 >= minY && base100 <= maxY
+    ? `<line x1="${padL}" x2="${w - padR}" y1="${yAt(base100).toFixed(1)}" y2="${yAt(base100).toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="4 3" />`
+    : "";
+
+  const paths = series.map((s) => {
+    const pts = [];
+    s.vals.forEach((v, i) => { if (v != null) pts.push([xAt(i), yAt(v)]); });
+    if (pts.length < 2) return "";
+    return `<path d="${smoothSvgPath(pts)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linecap="round" />`;
+  }).join("");
+
+  const dispVal = (y) => state.edaPerfLog ? (10 ** y).toFixed(0) : y.toFixed(0);
+  chartHost.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
+    ${[0.25, 0.5, 0.75].map((q) => `<line x1="${padL}" x2="${w - padR}" y1="${(padT + q * plotH).toFixed(1)}" y2="${(padT + q * plotH).toFixed(1)}" stroke="var(--grid-line)" stroke-dasharray="3 3" />`).join("")}
+    ${baseLine}
+    ${paths}
+    <text class="chart-axis" x="${padL - 5}" y="${padT + 8}" text-anchor="end">${dispVal(maxY)}</text>
+    <text class="chart-axis" x="${padL - 5}" y="${padT + plotH}" text-anchor="end">${dispVal(minY)}</text>
+    <text class="chart-axis" x="${padL}" y="${h - 6}">${esc(dates[0] || "")}</text>
+    <text class="chart-axis" x="${w - padR}" y="${h - 6}" text-anchor="end">${esc(dates.at(-1) || "")}</text>
+    <line id="perf-cross" x1="0" x2="0" y1="${padT}" y2="${padT + plotH}" stroke="var(--crosshair)" stroke-dasharray="3 3" visibility="hidden" />
+    <rect id="perf-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair" />
+  </svg>`;
+
+  const cross = $("perf-cross");
+  const hit = $("perf-hit");
+  const svg = chartHost.querySelector("svg");
+  hit?.addEventListener("mousemove", (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const mx = (ev.clientX - rect.left) * (w / rect.width);
+    const idx = Math.round(Math.max(0, Math.min(1, (mx - padL) / plotW)) * Math.max(n - 1, 1));
+    const x = xAt(idx);
+    cross.setAttribute("x1", x.toFixed(1));
+    cross.setAttribute("x2", x.toFixed(1));
+    cross.setAttribute("visibility", "visible");
+    pop.innerHTML = `<div class="pop-date">${esc(dates[idx])} (Base 100)</div>` + series.map((s) =>
+      `<div class="pop-row"><span class="pop-lbl"><i class="pop-dot" style="background:${s.color}"></i>${esc(s.name)}</span><span class="pop-val">${s.norm[idx] != null ? s.norm[idx].toFixed(1) : "—"}</span></div>`
+    ).join("");
+    pop.style.display = "block";
+    const pctX = (x / w) * 100;
+    pop.style.left = pctX > 60 ? "auto" : `${pctX + 3}%`;
+    pop.style.right = pctX > 60 ? `${Math.max(4, 100 - pctX + 3)}%` : "auto";
+  });
+  hit?.addEventListener("mouseleave", () => {
+    cross?.setAttribute("visibility", "hidden");
+    pop.style.display = "none";
+  });
+}
+
+function drawEdaDistributions(eda) {
+  const host = $("eda-dist-box");
+  if (!host) return;
+  if (state.edaDistTab === "boxplot") {
+    const cls = eda.class_distributions || [];
+    const w = 540, h = 295, padL = 110, padR = 24, padT = 16, padB = 34;
+    const plotW = w - padL - padR, plotH = h - padT - padB;
+    const minX = -0.06, maxX = 0.06, span = maxX - minX;
+    const xAt = (v) => padL + (Math.max(minX, Math.min(maxX, v)) - minX) / span * plotW;
+    const rowH = plotH / Math.max(cls.length, 1);
+    const zeroX = xAt(0);
+    const items = cls.map((c, i) => {
+      const cy = padT + (i + 0.5) * rowH;
+      const col = typeColor(c.type);
+      const x05 = xAt(c.p05), x25 = xAt(c.p25), x50 = xAt(c.median), x75 = xAt(c.p75), x95 = xAt(c.p95);
+      return `<g>
+        <text class="chart-axis" x="${padL - 8}" y="${(cy - 2).toFixed(1)}" text-anchor="end" style="font-weight:600;fill:var(--ink)">${esc(c.type)}</text>
+        <text class="chart-axis" x="${padL - 8}" y="${(cy + 11).toFixed(1)}" text-anchor="end">AnnVol ${pct(c.ann_vol)} · Pos ${pct(c.pos_risk_rate)}</text>
+        <line x1="${x05.toFixed(1)}" x2="${x95.toFixed(1)}" y1="${cy.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${col}" stroke-width="1.5" />
+        <line x1="${x05.toFixed(1)}" x2="${x05.toFixed(1)}" y1="${(cy - 8).toFixed(1)}" y2="${(cy + 8).toFixed(1)}" stroke="${col}" stroke-width="1.5" />
+        <line x1="${x95.toFixed(1)}" x2="${x95.toFixed(1)}" y1="${(cy - 8).toFixed(1)}" y2="${(cy + 8).toFixed(1)}" stroke="${col}" stroke-width="1.5" />
+        <rect x="${x25.toFixed(1)}" y="${(cy - 13).toFixed(1)}" width="${Math.max(2, x75 - x25).toFixed(1)}" height="26" rx="4" fill="${col}" fill-opacity="0.28" stroke="${col}" stroke-width="1.6" />
+        <line x1="${x50.toFixed(1)}" x2="${x50.toFixed(1)}" y1="${(cy - 13).toFixed(1)}" y2="${(cy + 13).toFixed(1)}" stroke="var(--ink)" stroke-width="2" />
+      </g>`;
+    }).join("");
+    host.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
+      <line x1="${zeroX.toFixed(1)}" x2="${zeroX.toFixed(1)}" y1="${padT}" y2="${h - padB}" stroke="var(--border-strong)" stroke-dasharray="3 3" />
+      ${items}
+      <text class="chart-axis" x="${xAt(-0.05).toFixed(1)}" y="${h - 8}" text-anchor="middle">-5%</text>
+      <text class="chart-axis" x="${zeroX.toFixed(1)}" y="${h - 8}" text-anchor="middle">0% Daily Return (p5 · IQR · Median · p95)</text>
+      <text class="chart-axis" x="${xAt(0.05).toFixed(1)}" y="${h - 8}" text-anchor="middle">+5%</text>
+    </svg>`;
+  } else if (state.edaDistTab === "volume") {
+    const sb = (eda.scoreboard || []).slice().sort((a, b) => (a.volume_pct ?? 0) - (b.volume_pct ?? 0));
+    host.innerHTML = `<div class="div-bar-list">${sb.map((r) => {
+      const vp = r.volume_pct ?? 0;
+      const col = vp === 0 ? "var(--red)" : vp < 95 ? "var(--amber)" : "var(--green)";
+      return `<div class="div-row" data-vjump="${esc(r.symbol)}">
+        <span><strong>${esc(r.name)}</strong></span>
+        <div class="div-track"><div class="div-fill" style="left:0;width:${vp}%;background:${col}"></div></div>
+        <span class="mono" style="text-align:right">${vp.toFixed(1)}%</span>
+      </div>`;
+    }).join("")}</div>`;
+    host.querySelectorAll("[data-vjump]").forEach((el) => el.addEventListener("click", () => jumpToAsset(el.dataset.vjump)));
+  } else {
+    const sb = (eda.scoreboard || []).slice().sort((a, b) => a.type.localeCompare(b.type) || a.coverage_start.localeCompare(b.coverage_start));
+    const minT = Date.parse("2000-01-01"), maxT = Date.parse(eda.as_of || "2026-10-25");
+    host.innerHTML = `<div class="div-bar-list">${sb.map((r) => {
+      const s = Math.max(0, (Date.parse(r.coverage_start) - minT) / (maxT - minT) * 100);
+      const e = Math.min(100, (Date.parse(r.coverage_end) - minT) / (maxT - minT) * 100);
+      return `<div class="div-row" data-cjump="${esc(r.symbol)}">
+        <span><strong>${esc(r.name)}</strong></span>
+        <div class="div-track" title="${r.coverage_start} → ${r.coverage_end} (${r.total_rows.toLocaleString()} rows)">
+          <div class="div-fill" style="left:${s.toFixed(1)}%;width:${Math.max(2, e - s).toFixed(1)}%;background:${typeColor(r.type)}"></div>
+        </div>
+        <span class="mono" style="text-align:right">${r.coverage_start.slice(0, 4)}–${r.coverage_end.slice(2, 4)}</span>
+      </div>`;
+    }).join("")}</div>`;
+    host.querySelectorAll("[data-cjump]").forEach((el) => el.addEventListener("click", () => jumpToAsset(el.dataset.cjump)));
+  }
+}
+
+function drawEdaAssetCorr(eda) {
+  const ac = eda.asset_corr;
+  const mapHost = $("eda-acorr-map");
+  const sideHost = $("eda-acorr-side");
+  const hoverEl = $("eda-acorr-hover");
+  if (!ac || !mapHost || !sideHost) return;
+  const n = ac.symbols.length;
+  const cell = 11, padL = 72, padT = 8, size = padL + n * cell + 6, h = padT + n * cell + 8;
+  const cells = [];
+  for (let i = 0; i < n; i++) {
+    const sy = padT + i * cell;
+    const isPin = ac.symbols[i] === state.edaCorrPin;
+    cells.push(`<text x="${padL - 4}" y="${sy + 8.5}" text-anchor="end" class="chart-axis" data-pin="${esc(ac.symbols[i])}" style="font-size:7.8px;cursor:pointer;font-weight:${isPin ? "700" : "400"};fill:${isPin ? "var(--ink)" : "var(--ink-2)"}">${esc(ac.symbols[i])}</text>`);
+    for (let j = 0; j < n; j++) {
+      const r = ac.matrix[i][j];
+      cells.push(`<rect x="${padL + j * cell}" y="${sy}" width="${cell - 0.8}" height="${cell - 0.8}" rx="1.2" fill="${corrColor(r)}" data-ci="${i}" data-cj="${j}" style="cursor:pointer" />`);
+    }
+  }
+  mapHost.innerHTML = `<svg viewBox="0 0 ${size} ${h}" style="width:100%;max-width:460px;height:auto;display:block">${cells.join("")}</svg>`;
+
+  const pinIdx = Math.max(0, ac.symbols.indexOf(state.edaCorrPin));
+  const pinSym = ac.symbols[pinIdx];
+  const pairs = ac.symbols.map((s, j) => ({ sym: s, name: ac.names[j], r: ac.matrix[pinIdx][j] })).filter((p) => p.sym !== pinSym);
+  const topPos = pairs.slice().sort((a, b) => b.r - a.r).slice(0, 5);
+  const topDiv = pairs.slice().sort((a, b) => a.r - b.r).slice(0, 5);
+
+  const pairBtn = (p) => `<div class="pair-item" data-comp="${esc(p.sym)}">
+    <span><strong>${esc(p.name)}</strong> <span class="muted-sm">${esc(p.sym)}</span></span>
+    <span class="mono" style="color:var(${p.r >= 0 ? "--red" : "--cobalt"})">${p.r >= 0 ? "+" : ""}${p.r.toFixed(2)}</span>
+  </div>`;
+
+  sideHost.innerHTML = `
+    <h4>${esc(ac.names[pinIdx])} (${esc(pinSym)})</h4>
+    <p class="muted-sm" style="margin-bottom:8px;">Click any pair to open side-by-side comparison in Desk.</p>
+    <div style="font-size:11px;font-weight:600;color:var(--ink-2);margin-bottom:4px;">Highest Comovement</div>
+    <div class="pair-list">${topPos.map(pairBtn).join("")}</div>
+    <div style="font-size:11px;font-weight:600;color:var(--ink-2);margin-bottom:4px;">Lowest / Hedge Pairs</div>
+    <div class="pair-list">${topDiv.map(pairBtn).join("")}</div>`;
+
+  mapHost.querySelectorAll("rect[data-ci]").forEach((rect) => {
+    rect.addEventListener("mouseenter", () => {
+      const i = Number(rect.dataset.ci), j = Number(rect.dataset.cj);
+      hoverEl.textContent = `${ac.symbols[i]} × ${ac.symbols[j]} : r = ${ac.matrix[i][j] >= 0 ? "+" : ""}${ac.matrix[i][j].toFixed(2)}`;
+    });
+    rect.addEventListener("click", () => {
+      state.edaCorrPin = ac.symbols[Number(rect.dataset.ci)];
+      renderEda();
+    });
+  });
+  mapHost.querySelectorAll("[data-pin]").forEach((t) => t.addEventListener("click", () => {
+    state.edaCorrPin = t.dataset.pin;
+    renderEda();
+  }));
+  sideHost.querySelectorAll("[data-comp]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.compareSymbol = el.dataset.comp;
+      jumpToAsset(pinSym);
+    });
+  });
+}
+
+function drawEdaFeatureCorr(eda) {
+  const fc = eda.feature_corr;
+  const mapHost = $("eda-fcorr-map");
+  const sideHost = $("eda-fcorr-side");
+  const hoverEl = $("eda-fcorr-hover");
+  if (!fc || !mapHost || !sideHost) return;
+  const n = fc.features.length;
+  const cell = 12, padL = 94, padT = 8, size = padL + n * cell + 6, h = padT + n * cell + 8;
+  const cells = [];
+  for (let i = 0; i < n; i++) {
+    const sy = padT + i * cell;
+    const f = fc.features[i];
+    const isPin = f === state.edaFeatPin;
+    cells.push(`<text x="${padL - 4}" y="${sy + 9}" text-anchor="end" class="chart-axis" data-fpin="${esc(f)}" style="font-size:7.8px;cursor:pointer;font-weight:${isPin ? "700" : "400"};fill:${isPin ? "var(--ink)" : "var(--ink-2)"}">${esc(f)}</text>`);
+    for (let j = 0; j < n; j++) {
+      const r = fc.matrix[i][j];
+      cells.push(`<rect x="${padL + j * cell}" y="${sy}" width="${cell - 0.8}" height="${cell - 0.8}" rx="1.2" fill="${corrColor(r)}" data-fi="${i}" data-fj="${j}" style="cursor:pointer" />`);
+    }
+  }
+  mapHost.innerHTML = `<svg viewBox="0 0 ${size} ${h}" style="width:100%;max-width:460px;height:auto;display:block">${cells.join("")}</svg>`;
+
+  const targetRanked = Object.entries(fc.target_corr || {})
+    .map(([feat, r]) => ({ feat, r }))
+    .sort((a, b) => Math.abs(b.r) - Math.abs(a.r))
+    .slice(0, 8);
+  const fIdx = Math.max(0, fc.features.indexOf(state.edaFeatPin));
+  const peers = fc.features.map((f, j) => ({ feat: f, r: fc.matrix[fIdx][j] }))
+    .filter((p) => p.feat !== state.edaFeatPin)
+    .sort((a, b) => Math.abs(b.r) - Math.abs(a.r))
+    .slice(0, 4);
+
+  sideHost.innerHTML = `
+    <h4>Top |r| vs target_high_risk</h4>
+    <div class="pair-list">
+      ${targetRanked.map((p) => `<div class="pair-item" data-fsel="${esc(p.feat)}">
+        <span>${esc(labelOf(p.feat))}</span>
+        <span class="mono" style="color:var(${p.r >= 0 ? "--red" : "--cobalt"})">${p.r >= 0 ? "+" : ""}${p.r.toFixed(2)}</span>
+      </div>`).join("")}
+    </div>
+    <h4 style="margin-top:8px;">Ties for ${esc(state.edaFeatPin)}</h4>
+    <div class="pair-list">
+      ${peers.map((p) => `<div class="pair-item" data-fsel="${esc(p.feat)}">
+        <span>${esc(p.feat)}</span>
+        <span class="mono" style="color:var(${p.r >= 0 ? "--red" : "--cobalt"})">${p.r >= 0 ? "+" : ""}${p.r.toFixed(2)}</span>
+      </div>`).join("")}
+    </div>`;
+
+  mapHost.querySelectorAll("rect[data-fi]").forEach((rect) => {
+    rect.addEventListener("mouseenter", () => {
+      const i = Number(rect.dataset.fi), j = Number(rect.dataset.fj);
+      hoverEl.textContent = `${fc.features[i]} × ${fc.features[j]} : r = ${fc.matrix[i][j] >= 0 ? "+" : ""}${fc.matrix[i][j].toFixed(2)}`;
+    });
+    rect.addEventListener("click", () => {
+      state.edaFeatPin = fc.features[Number(rect.dataset.fi)];
+      renderEda();
+    });
+  });
+  mapHost.querySelectorAll("[data-fpin]").forEach((t) => t.addEventListener("click", () => {
+    state.edaFeatPin = t.dataset.fpin;
+    renderEda();
+  }));
+  sideHost.querySelectorAll("[data-fsel]").forEach((el) => el.addEventListener("click", () => {
+    state.edaFeatPin = el.dataset.fsel;
+    renderEda();
+  }));
 }
 
 function switchView(view) {
@@ -1241,12 +2290,17 @@ function switchView(view) {
     state.screenerRendered = true;
     renderScreener();
   }
+  if (view === "eda" && !state.edaRendered && state.data) {
+    state.edaRendered = true;
+    renderEda();
+  }
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === view);
   });
   $("view-desk").hidden = view !== "desk";
   $("view-models").hidden = view !== "models";
   $("view-screener").hidden = view !== "screener";
+  $("view-eda").hidden = view !== "eda";
 }
 
 function bind() {
@@ -1286,6 +2340,9 @@ function bind() {
     if (!btn) return;
     state.symbol = btn.dataset.symbol;
     state.scenario = null;
+    state.replayDate = null;
+    state.extraOverrides = {};
+    state.baselineExplain = null;
     renderList();
     renderDesk();
   });
@@ -1370,8 +2427,79 @@ function bind() {
 
   $("reset").addEventListener("click", () => {
     state.scenario = null;
+    state.replayDate = null;
+    state.extraOverrides = {};
     renderSliders();
+    renderExtraSliders();
+    renderReplayBadge();
     renderScenario();
+  });
+
+  $("toggle-all-feats")?.addEventListener("click", () => {
+    state.allFeaturesOpen = !state.allFeaturesOpen;
+    $("toggle-all-feats").classList.toggle("active", state.allFeaturesOpen);
+    renderExtraSliders();
+  });
+
+  $("extra-sliders")?.addEventListener("input", (ev) => {
+    const el = ev.target.closest("[data-ex]");
+    if (!el) return;
+    const key = el.dataset.ex;
+    const base = selected().latest.features;
+    if (key === "asset_type") {
+      if (el.value === (base.asset_type ?? selected().type)) delete state.extraOverrides.asset_type;
+      else state.extraOverrides.asset_type = el.value;
+    } else {
+      const val = Number(el.value);
+      if (Number.isNaN(val) || Math.abs(val - Number(base[key] ?? 0)) < 1e-6) delete state.extraOverrides[key];
+      else state.extraOverrides[key] = val;
+    }
+    if (!state.liveApi) return;
+    window.clearTimeout(state.timer);
+    state.timer = window.setTimeout(() => { rescore().catch(() => {}); }, 180);
+  });
+
+  $("scenario-explain")?.addEventListener("click", (ev) => {
+    const chip = ev.target.closest("[data-nudge]");
+    if (!chip) return;
+    const key = chip.dataset.nudge;
+    const step = Number(chip.dataset.step || 0.05);
+    const sliderInput = $(`ov-${key}`);
+    const base = selected().latest.features;
+    if (sliderInput) {
+      const sObj = SLIDERS.find((s) => s.key === key);
+      let nextVal = Number(sliderInput.value) + step;
+      sliderInput.max = Math.max(Number(sliderInput.max), nextVal);
+      sliderInput.value = nextVal;
+      if (sObj) $(`ovl-${key}`).textContent = sObj.format(nextVal);
+    } else {
+      state.allFeaturesOpen = true;
+      $("toggle-all-feats")?.classList.add("active");
+      const cur = Number(state.extraOverrides[key] ?? base[key] ?? 0);
+      state.extraOverrides[key] = cur + step;
+      renderExtraSliders();
+    }
+    if (state.liveApi) rescore().catch(() => {});
+  });
+
+  $("features")?.addEventListener("click", (ev) => {
+    const row = ev.target.closest("[data-focus-feat]");
+    if (!row) return;
+    const key = row.dataset.focusFeat;
+    const slider = $(`ov-${key}`);
+    if (slider) {
+      slider.focus();
+      slider.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return;
+    }
+    state.allFeaturesOpen = true;
+    $("toggle-all-feats")?.classList.add("active");
+    renderExtraSliders();
+    const ex = $(`ex-${key}`);
+    if (ex) {
+      ex.focus();
+      ex.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
   });
 
   document.addEventListener("keydown", (ev) => {
@@ -1390,6 +2518,8 @@ function bind() {
       switchView("models");
     } else if (ev.key === "3") {
       switchView("screener");
+    } else if (ev.key === "4") {
+      switchView("eda");
     } else if (ev.key.toLowerCase() === "t") {
       setTheme(currentTheme() === "dark" ? "light" : "dark");
     } else if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && state.view === "desk") {
@@ -1400,6 +2530,9 @@ function bind() {
       const nextIdx = ev.key === "ArrowDown" ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx - 1);
       state.symbol = list[nextIdx].symbol;
       state.scenario = null;
+      state.replayDate = null;
+      state.extraOverrides = {};
+      state.baselineExplain = null;
       renderList();
       renderDesk();
     }
