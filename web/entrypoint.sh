@@ -34,12 +34,16 @@ ${PROXY_BLOCK}
         add_header Cache-Control "no-cache, no-store, must-revalidate";
     }
 
+    location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+    }
+
     location ~* \.(css|js|json)$ {
         add_header Cache-Control "public, max-age=300, stale-while-revalidate=3600";
     }
 
     location / {
-        add_header Cache-Control "public, max-age=60, stale-while-revalidate=300";
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
         try_files \$uri \$uri/ /index.html;
     }
 }

@@ -235,6 +235,14 @@ function populateCompareDropdown() {
   $("compare-asset").value = state.compareSymbol;
 }
 
+const KPI_ICONS = [
+  `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
+  `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>`,
+  `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>`,
+  `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`,
+  `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg>`,
+];
+
 function renderKpis() {
   const ds = state.data.dataset;
   const best = bestModel();
@@ -248,8 +256,12 @@ function renderKpis() {
     ["Test Positive Rate", pct(ds.positive_rate_test), `Majority baseline ${pct(ds.baseline_accuracy)}`],
     ["Dataset Rows", `${(ds.train_rows + ds.test_rows).toLocaleString()}`, `${ds.train_rows.toLocaleString()} train · ${ds.test_rows.toLocaleString()} test`],
   ];
-  $("kpis").innerHTML = items.map(([k, v, s]) =>
-    `<div class="kpi-cell"><span class="kpi-k">${esc(k)}</span><strong class="kpi-v">${esc(v)}</strong><span class="kpi-s">${esc(s)}</span></div>`
+  $("kpis").innerHTML = items.map(([k, v, s], idx) =>
+    `<div class="kpi-cell">
+      <div class="kpi-head"><span class="kpi-k">${esc(k)}</span>${KPI_ICONS[idx]}</div>
+      <strong class="kpi-v">${esc(v)}</strong>
+      <span class="kpi-s">${esc(s)}</span>
+    </div>`
   ).join("");
 }
 
@@ -486,14 +498,32 @@ function updateHoverReadout(idx, dates, asset, startIdx) {
     `${esc(d)} · Close <strong>${money(cl)}</strong> · DD ${pct(dd)} · Vol ${pct(vol)} · RF ${pct(rf)} · XGB ${pct(xgb)} · LR ${pct(lr)} · y=<strong>${lbl}</strong>`;
 }
 
+function smoothSvgPath(pts) {
+  if (!pts.length) return "";
+  if (pts.length === 1) return `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(i - 1, 0)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(i + 2, pts.length - 1)];
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
+
 function renderSyncChart(containerId, opts) {
   const host = $(containerId);
   const w = 620;
-  const h = 216;
+  const h = 224;
   const padL = 48;
-  const padR = 12;
+  const padR = 14;
   const padT = 12;
-  const padB = 24;
+  const padB = 26;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -520,65 +550,93 @@ function renderSyncChart(containerId, opts) {
   const riskEvents = (opts.labels || []).map((flag, i) => {
     if (!flag) return "";
     const x = xAt(i).toFixed(1);
-    return `<line x1="${x}" x2="${x}" y1="${padT + plotH - 5}" y2="${padT + plotH}" stroke="var(--red)" stroke-width="1.6" opacity="0.75" />`;
+    return `<line x1="${x}" x2="${x}" y1="${padT + plotH - 5}" y2="${padT + plotH}" stroke="var(--red)" stroke-width="1.8" opacity="0.75" />`;
   }).join("");
 
-  const paths = opts.series.map((s) => {
+  const grads = opts.series.map((s, idx) => s.area ? `
+    <linearGradient id="${containerId}-grad-${idx}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${s.color}" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="${s.color}" stop-opacity="0.01" />
+    </linearGradient>` : "").join("");
+
+  const paths = opts.series.map((s, idx) => {
     const pts = [];
     s.values.forEach((v, i) => {
       if (v == null || Number.isNaN(Number(v))) return;
       pts.push([xAt(i), yAt(Number(v))]);
     });
     if (!pts.length) return "";
-    const d = pts.map((p, k) => `${k ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+    const d = smoothSvgPath(pts);
     const fill = s.area
-      ? `<path d="${d} L${pts.at(-1)[0].toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z" fill="${s.color}" opacity="0.09"></path>`
+      ? `<path d="${d} L${pts.at(-1)[0].toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0][0].toFixed(1)},${(padT + plotH).toFixed(1)} Z" fill="url(#${containerId}-grad-${idx})"></path>`
       : "";
-    const dash = s.dashed ? ` stroke-dasharray="4 3"` : "";
-    return `${fill}<path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.8" stroke-linejoin="round"${dash}></path>`;
+    const dash = s.dashed ? ` stroke-dasharray="5 4"` : "";
+    return `${fill}<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"${dash}></path>`;
   }).join("");
 
   const thr = opts.threshold == null ? "" : (() => {
     const ty = yAt(opts.threshold).toFixed(1);
-    return `<line x1="${padL}" x2="${w - padR}" y1="${ty}" y2="${ty}" stroke="var(--red)" stroke-dasharray="4 4" stroke-width="1.1" />`;
+    return `<line x1="${padL}" x2="${w - padR}" y1="${ty}" y2="${ty}" stroke="var(--red)" stroke-dasharray="4 4" stroke-width="1.2" />`;
   })();
 
   const mid = Math.floor(n / 2);
-  host.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img">
-    ${grid}
-    ${paths}
-    ${thr}
-    ${riskEvents}
-    <text class="chart-axis" x="${padL}" y="${h - 6}">${esc(opts.dates[0])}</text>
-    <text class="chart-axis" x="${(padL + plotW / 2).toFixed(1)}" y="${h - 6}" text-anchor="middle">${esc(opts.dates[mid])}</text>
-    <text class="chart-axis" x="${w - padR}" y="${h - 6}" text-anchor="end">${esc(opts.dates.at(-1))}</text>
-    <line id="${containerId}-cross" x1="0" x2="0" y1="${padT}" y2="${padT + plotH}" stroke="var(--crosshair)" stroke-dasharray="3 3" stroke-width="1" visibility="hidden" />
-    <circle id="${containerId}-dot" cx="0" cy="0" r="3.2" fill="${opts.series[0].color}" stroke="var(--surface)" stroke-width="1.5" visibility="hidden" />
-    <rect id="${containerId}-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair" />
-  </svg>`;
+  host.innerHTML = `
+    <div id="${containerId}-pop" class="chart-popover"></div>
+    <svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img">
+      <defs>${grads}</defs>
+      ${grid}
+      ${paths}
+      ${thr}
+      ${riskEvents}
+      <text class="chart-axis" x="${padL}" y="${h - 6}">${esc(opts.dates[0])}</text>
+      <text class="chart-axis" x="${(padL + plotW / 2).toFixed(1)}" y="${h - 6}" text-anchor="middle">${esc(opts.dates[mid])}</text>
+      <text class="chart-axis" x="${w - padR}" y="${h - 6}" text-anchor="end">${esc(opts.dates.at(-1))}</text>
+      <line id="${containerId}-cross" x1="0" x2="0" y1="${padT}" y2="${padT + plotH}" stroke="var(--crosshair)" stroke-dasharray="3 3" stroke-width="1" visibility="hidden" />
+      <circle id="${containerId}-dot" cx="0" cy="0" r="4" fill="${opts.series[0].color}" stroke="var(--card)" stroke-width="2" visibility="hidden" />
+      <rect id="${containerId}-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair" />
+    </svg>`;
 
   const cross = $(`${containerId}-cross`);
   const dot = $(`${containerId}-dot`);
   const hit = $(`${containerId}-hit`);
+  const pop = $(`${containerId}-pop`);
   const svg = host.querySelector("svg");
 
   const setCursor = (idx) => {
     if (idx == null) {
       cross.setAttribute("visibility", "hidden");
       dot.setAttribute("visibility", "hidden");
+      pop.style.display = "none";
       return;
     }
     const v = opts.series[0].values[idx];
-    const x = xAt(idx).toFixed(1);
-    cross.setAttribute("x1", x);
-    cross.setAttribute("x2", x);
+    const x = xAt(idx);
+    cross.setAttribute("x1", x.toFixed(1));
+    cross.setAttribute("x2", x.toFixed(1));
     cross.setAttribute("visibility", "visible");
     if (v != null && !Number.isNaN(Number(v))) {
-      dot.setAttribute("cx", x);
+      dot.setAttribute("cx", x.toFixed(1));
       dot.setAttribute("cy", yAt(Number(v)).toFixed(1));
       dot.setAttribute("visibility", "visible");
     } else {
       dot.setAttribute("visibility", "hidden");
+    }
+
+    const rowsHtml = opts.series.map((s) => {
+      const sv = s.values[idx];
+      const lbl = s.name === "Logistic Regression" ? "LogReg" : s.name;
+      return `<div class="pop-row"><span class="pop-lbl"><i class="pop-dot" style="background:${s.color}"></i>${esc(lbl)}</span><span class="pop-val">${sv != null ? esc(opts.formatVal(Number(sv))) : "—"}</span></div>`;
+    }).join("");
+    const riskFlag = opts.labels?.[idx] ? `<div class="pop-row"><span class="pop-lbl">target</span><span class="tag hot">HIGH (1)</span></div>` : "";
+    pop.innerHTML = `<div class="pop-date">${esc(opts.dates[idx])}</div>${rowsHtml}${riskFlag}`;
+    pop.style.display = "block";
+    const pctX = (x / w) * 100;
+    if (pctX > 62) {
+      pop.style.left = "auto";
+      pop.style.right = `${Math.max(4, 100 - pctX + 3)}%`;
+    } else {
+      pop.style.right = "auto";
+      pop.style.left = `${Math.min(62, pctX + 3)}%`;
     }
   };
 
@@ -780,6 +838,17 @@ function renderModelLab() {
     <section class="block pad-block">
       <div class="block-head">
         <div>
+          <h3>Classifier Metrics Comparison</h3>
+          <span class="muted-sm">Grouped test-window and CV evaluation across all three classifiers</span>
+        </div>
+        <div class="legend-strip">${legendHtml()}</div>
+      </div>
+      <div id="model-bar-chart"></div>
+    </section>
+
+    <section class="block pad-block">
+      <div class="block-head">
+        <div>
           <h3>Container Refit vs Notebook Benchmark (high_risk_models.ipynb / high_risk_results.csv)</h3>
           <span class="muted-sm">Primary row: container refit · <code>nb</code>: notebook output from high_risk_results.csv</span>
         </div>
@@ -879,6 +948,7 @@ function renderModelLab() {
       </div>
     </div>`;
 
+  drawModelBarChart();
   drawMultiCurve("roc-curve", "roc-hover", "roc", { diag: true, xName: "FPR", yName: "TPR" });
   drawMultiCurve("pr-curve", "pr-hover", "pr", { baseline: ds.positive_rate_test, xName: "Recall", yName: "Precision" });
 
@@ -888,6 +958,52 @@ function renderModelLab() {
     state.labModel = btn.dataset.labm;
     renderModelLab();
   });
+}
+
+function drawModelBarChart() {
+  const host = $("model-bar-chart");
+  if (!host) return;
+  const metrics = [
+    { key: "roc_auc", label: "Test ROC-AUC" },
+    { key: "cv_roc_auc", label: "3-Fold CV AUC" },
+    { key: "accuracy", label: "Accuracy" },
+    { key: "f1", label: "F1 (+)" },
+    { key: "precision", label: "Precision" },
+    { key: "recall", label: "Recall" },
+  ];
+  const w = 1040;
+  const h = 210;
+  const padL = 44;
+  const padR = 16;
+  const padT = 18;
+  const padB = 30;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const groupW = plotW / metrics.length;
+  const barW = Math.min(28, (groupW - 28) / state.data.models.length);
+
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((v) => {
+    const y = (padT + (1 - v) * plotH).toFixed(1);
+    return `<line class="chart-grid" x1="${padL}" x2="${w - padR}" y1="${y}" y2="${y}" />
+      <text class="chart-axis" x="${padL - 8}" y="${Number(y) + 3}" text-anchor="end">${(v * 100).toFixed(0)}%</text>`;
+  }).join("");
+
+  const bars = metrics.map((metric, gi) => {
+    const gx = padL + gi * groupW + groupW / 2;
+    const totalBarsW = state.data.models.length * barW + (state.data.models.length - 1) * 5;
+    const startX = gx - totalBarsW / 2;
+    const rects = state.data.models.map((m, mi) => {
+      const val = Number(m[metric.key] ?? 0);
+      const bh = Math.max(2, val * plotH);
+      const x = startX + mi * (barW + 5);
+      const y = padT + plotH - bh;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${bh.toFixed(1)}" rx="4" fill="${modelColor(m.name)}" opacity="0.92"></rect>
+        <text class="chart-axis" x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle">${(val * 100).toFixed(1)}</text>`;
+    }).join("");
+    return `${rects}<text class="chart-axis" x="${gx.toFixed(1)}" y="${h - 8}" text-anchor="middle">${esc(metric.label)}</text>`;
+  }).join("");
+
+  host.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img">${grid}${bars}</svg>`;
 }
 
 function legendHtml() {
