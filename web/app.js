@@ -121,7 +121,7 @@ function modelColor(name) {
 
 function setTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
-  try { localStorage.setItem("penny_theme", theme); } catch (_) {}
+  try { localStorage.setItem("penny_theme_v1", theme); } catch (_) {}
   $("theme-label").textContent = theme === "dark" ? "Light" : "Dark";
   if (state.data) {
     renderCharts();
