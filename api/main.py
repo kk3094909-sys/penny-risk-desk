@@ -26,6 +26,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def ensure_cors_header(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("Access-Control-Allow-Origin", "*")
+    return response
+
 _bundle: dict | None = None
 _bundle_bytes: bytes | None = None
 _models: dict | None = None
@@ -98,7 +105,11 @@ def dashboard() -> Response:
     return Response(
         content=_bundle_bytes,
         media_type="application/json",
-        headers={"Cache-Control": "public, max-age=120, stale-while-revalidate=3600"},
+        headers={
+            "Access-Control-Allow-Origin": "*",
+            "Vary": "Accept-Encoding",
+            "Cache-Control": "public, max-age=120, stale-while-revalidate=3600",
+        },
     )
 
 

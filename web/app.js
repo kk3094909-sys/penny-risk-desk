@@ -182,15 +182,15 @@ function consensusCount(asset) {
 
 async function loadDashboardData() {
   try {
-    const response = await fetch(api("/api/dashboard?v=5"));
+    const response = await fetch(api("/api/dashboard?v=7"));
     if (response.ok) {
       state.liveApi = true;
       const json = await response.json();
-      try { sessionStorage.setItem("penny_dash_cache_v5", JSON.stringify(json)); } catch (_) {}
+      try { sessionStorage.setItem("penny_dash_cache_v7", JSON.stringify(json)); } catch (_) {}
       return json;
     }
   } catch (_) {}
-  const fallback = await fetch("dashboard.json?v=5");
+  const fallback = await fetch("dashboard.json?v=7");
   if (!fallback.ok) throw new Error(`Bundle unavailable (${fallback.status})`);
   state.liveApi = false;
   return await fallback.json();
@@ -220,7 +220,7 @@ async function boot() {
 
   let bound = false;
   try {
-    const cached = sessionStorage.getItem("penny_dash_cache_v5");
+    const cached = sessionStorage.getItem("penny_dash_cache_v7");
     if (cached) {
       state.liveApi = true;
       hydrateData(JSON.parse(cached));
@@ -1895,12 +1895,12 @@ function drawEdaScatter(rows) {
   const host = $("eda-scatter");
   const pop = $("eda-scatter-pop");
   if (!host || !rows.length) return;
-  const w = 540, h = 285, padL = 44, padR = 16, padT = 18, padB = 30;
+  const w = 540, h = 292, padL = 48, padR = 36, padT = 20, padB = 34;
   const plotW = w - padL - padR, plotH = h - padT - padB;
   const maxVol = Math.max(0.25, ...rows.map((r) => r.vol_1y || 0)) * 1.08;
   const rets = rows.map((r) => r.ret_12m || 0);
-  const minR = Math.min(-0.15, ...rets) * 1.08;
-  const maxR = Math.max(0.15, ...rets) * 1.08;
+  const minR = Math.min(-0.15, ...rets) * 1.1;
+  const maxR = Math.max(0.15, ...rets) * 1.1;
   const spanR = maxR - minR || 0.2;
   const xAt = (v) => padL + (v / maxVol) * plotW;
   const yAt = (r) => padT + (1 - (r - minR) / spanR) * plotH;
@@ -1923,9 +1923,12 @@ function drawEdaScatter(rows) {
     const y = yAt(r.ret_12m || 0);
     const fill = state.edaColorBy === "risk" ? riskColor(r.consensus || 0) : typeColor(r.type);
     const shortSym = r.symbol.replace("=X", "").replace("-USD", "").replace("=F", "");
+    const flipLeft = x > w - 88;
+    const tx = flipLeft ? x - 8 : x + 7;
+    const anchor = flipLeft ? "end" : "start";
     return `<g class="sc-dot" data-scsym="${esc(r.symbol)}" style="cursor:pointer">
       <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.5" fill="${fill}" fill-opacity="0.86" stroke="var(--card)" stroke-width="1.4" />
-      <text x="${(x + 7).toFixed(1)}" y="${(y + 3).toFixed(1)}" class="chart-axis" style="font-size:8.5px">${esc(shortSym)}</text>
+      <text x="${tx.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="${anchor}" class="chart-axis" style="font-size:8.5px">${esc(shortSym)}</text>
     </g>`;
   }).join("");
 
